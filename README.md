@@ -1,4 +1,21 @@
-# bmw-cic-mmi: Android Auto and CarPlay for the BMW CIC head unit
+# bmw-cic-mmi: CarPlay and an Android phone's screen for the BMW CIC head unit
+
+A fork of [wdijahah/bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi) that adds the **Android** button: an Android phone's
+screen, sound and iDrive control over USB, with [scrcpy](https://github.com/Genymobile/scrcpy).
+
+## What this fork's releases install
+
+| Feature                          | In the [releases](https://github.com/devararendy/bmw-cic-mmi/releases) | Needs |
+| -------------------------------- | --- | --- |
+| Apple CarPlay                    | Yes | Your own [MFi files](FAQ.md#where-do-i-get-the-carplay-mfi-files) |
+| Android screen (**experimental**) | Yes | USB debugging on the phone; no certificate |
+| Android Auto                     | **No**, only its source is here ([`aa/`](aa/README.md)) | Get it from [its own project](https://github.com/josemalm32/bmw-cic-androidauto/releases) |
+
+**The Android screen is not Android Auto.** It shows the phone's own apps on the CIC, and its button is on the
+**Apple CarPlay** page, because it is part of that plugin: both are installed and removed together. It has been tried in
+one car, with two phones. How to use it: [Android screen](cpl/README.md#android-screen-cplsetandroidtxt).
+
+## What is in this repository
 
 Two plugins for the BMW CIC HIGH head unit, each installed by its own USB stick or both from one stick with an
 on-screen menu, and the libraries they share.
@@ -10,7 +27,8 @@ Each plugin's README says how to build it.
 | Path                                  | What                                                    |
 | ------------------------------------- | ------------------------------------------------------- |
 | [`aa/`](aa/README.md)                 | AAPlugin: Android Auto                                  |
-| [`cpl/`](cpl/README.md)               | CPPlugin: Apple CarPlay                                 |
+| [`cpl/`](cpl/README.md)               | CPPlugin: Apple CarPlay and the Android screen          |
+| [`scrcpy/`](scrcpy/README.md)         | Test bench and measurements for the Android screen      |
 | [`com/c64avc/`](com/c64avc/README.md) | H.264 High-profile decoder blob for the CIC's DM642 DSP |
 | `com/wireless/realtek/`               | Realtek's RTL8821CU Wi-Fi and Bluetooth firmware        |
 | [`com/instmenu/`](com/instmenu/README.md) | One stick for both plugins, chosen with the iDrive knob |
