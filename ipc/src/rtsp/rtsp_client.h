@@ -2,7 +2,8 @@
  * connection (RFC 2326 10.12). Transport-agnostic: the caller connects the
  * TCP socket (lwIP on the CIC, BSD sockets or lwIP on the host bench), feeds
  * every received byte to rtsp_input() and sends what the send callback gives.
- * Whole access units leave in Annex B (00 00 00 01 start codes), each one
+ * Whole access units leave in Annex B (00 00 00 01 start codes), or with
+ * 4-byte big-endian NAL lengths and slices only if length4 is set, each one
  * complete or not at all: after a lost RTP packet nothing is delivered until
  * the next IDR, so the decoder never sees a broken picture.
  * Pure C99, no allocation. */
@@ -31,7 +32,7 @@ struct rtsp_cb {
     /* Sends len bytes on the TCP connection. 0 or -1. */
     int (*send)(void *arg, const char *buf, size_t len);
     /* One access unit. idr: it holds an IDR slice. ts: its RTP timestamp (90 kHz). */
-    void (*au)(void *arg, const uint8_t *annexb, size_t len, int idr, uint32_t ts);
+    void (*au)(void *arg, const uint8_t *data, size_t len, int idr, uint32_t ts);
     /* Parameter sets from the SDP (sprop-parameter-sets) or in band, each time they change. */
     void (*params)(void *arg, const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len);
     /* Optional: one line of progress or error text. */
@@ -52,6 +53,7 @@ struct rtsp_client {
     int cseq;
     int pt;             /* H.264 payload type from the SDP */
     uint32_t last_send_ms;
+    uint32_t keepalive_ms; /* 0: the server announced no session timeout, so nothing is sent while playing */
     char err[128];
 
     uint8_t in[RTSP_IN_CAP];
@@ -62,6 +64,8 @@ struct rtsp_client {
 
     uint8_t au[RTSP_AU_CAP];
     size_t au_len;
+    size_t nal_at;      /* where the last NAL's 4-byte prefix is in au */
+    int length4;        /* set after rtsp_init: 4-byte NAL lengths instead of start codes */
     uint32_t au_ts;
     int au_started, au_bad, au_idr, in_fu;
     uint16_t seq;
@@ -78,7 +82,7 @@ int rtsp_port(const char *url);
 int rtsp_start(struct rtsp_client *c, uint32_t now_ms);
 /* Every received byte, in order. -1 once the session failed (c->err). */
 int rtsp_input(struct rtsp_client *c, const uint8_t *data, size_t len);
-/* Call every few hundred ms: the session keepalive. */
+/* Call every few hundred ms: the session keepalive, if the server announced a timeout. */
 void rtsp_tick(struct rtsp_client *c, uint32_t now_ms);
 /* Sends TEARDOWN (best effort). */
 void rtsp_stop(struct rtsp_client *c);

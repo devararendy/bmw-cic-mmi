@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lwip/dhcp.h"
 #include "lwip/etharp.h"
 #include "lwip/ethip6.h"
 #include "lwip/ip4_addr.h"
@@ -279,6 +280,11 @@ struct cp_net_eth *cp_net_eth_start(const struct cp_net_eth_cfg *cfg)
     netif_set_default(&e->netif);
     netif_set_up(&e->netif);
     netif_set_link_up(&e->netif);
+    if (cfg->rx_no_l4_check)
+        NETIF_SET_CHECKSUM_CTRL(&e->netif, NETIF_CHECKSUM_ENABLE_ALL & ~(NETIF_CHECKSUM_CHECK_TCP |
+                                                                         NETIF_CHECKSUM_CHECK_UDP));
+    if (cfg->dhcp && dhcp_start(&e->netif) != ERR_OK)
+        LOGE(TAG, "the DHCP client did not start");
     ll = netif_ip6_addr(&e->netif, 0);
     ip6addr_ntoa_r(ll, e->ipv6_text, sizeof(e->ipv6_text));
     /* Copy raw 16-byte network-order IPv6 address. */
@@ -300,6 +306,10 @@ void cp_net_eth_stop(struct cp_net_eth *e)
     if (!e)
         return;
     LOCK_TCPIP_CORE();
+    if (e->cfg.dhcp) {
+        dhcp_release_and_stop(&e->netif);
+        dhcp_cleanup(&e->netif);
+    }
     netif_set_link_down(&e->netif);
     netif_set_down(&e->netif);
     netif_remove(&e->netif);
@@ -429,6 +439,25 @@ void cp_net_eth_counters(const struct cp_net_eth *e, struct cp_net_eth_counters 
     out->rx_tcp_behind = e->rx_tcp_behind;
     out->tx_tcp = e->tx_tcp;
     out->tx_tcp_again = e->tx_tcp_again;
+}
+
+int cp_net_eth_dhcp_bound(struct cp_net_eth *e, uint8_t ip[4], uint8_t gw[4])
+{
+    int bound = 0;
+    if (!e || !e->cfg.dhcp)
+        return 0;
+    LOCK_TCPIP_CORE();
+    if (dhcp_supplied_address(&e->netif)) {
+        const ip4_addr_t *g = netif_ip4_gw(&e->netif);
+        if (ip4_addr_isany(g))
+            g = ip_2_ip4(&netif_dhcp_data(&e->netif)->server_ip_addr);
+        memcpy(ip, netif_ip4_addr(&e->netif), 4);    /* both in network order */
+        memcpy(gw, g, 4);
+        snprintf(e->ipv4_text, sizeof(e->ipv4_text), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+        bound = 1;
+    }
+    UNLOCK_TCPIP_CORE();
+    return bound;
 }
 
 struct netif *cp_net_eth_netif(struct cp_net_eth *e)

@@ -35,24 +35,24 @@ static int cpl_lang_from_cic(int cic) {
     return cic >= 0 && cic < (int)sizeof kByCic ? kByCic[cic] : CPL_LANG_EN;
 }
 
-/* Group 1, in CPPlugin.so (NOR flash, so no pointers: one string) and in libcicplay.so: the four button labels
+/* Group 1, in CPPlugin.so (NOR flash, so no pointers: one string) and in libcicplay.so: the five button labels
  * and the words of the settings line. A line per language (en first, then de fr it es nl pt pl), CPL_WORDS words
  * on each, in CPL_W_* order, separated by '|'. */
 enum {
-    CPL_W_BTN_CONNECT, CPL_W_BTN_DISCONNECT, CPL_W_BTN_AUTO, CPL_W_BTN_LOGS, CPL_W_SET_AUTO, CPL_W_SET_LOG,
+    CPL_W_BTN_CONNECT, CPL_W_BTN_DISCONNECT, CPL_W_BTN_AUTO, CPL_W_BTN_LOGS, CPL_W_BTN_CAMERA, CPL_W_SET_AUTO, CPL_W_SET_LOG,
     CPL_W_ON, CPL_W_OFF, CPL_W_WAIT, CPL_W_CRASH, CPL_W_NO_HMI, CPL_W_NO_USB, CPL_W_PAUSE, CPL_WORDS
 };
 static const char kCplWords[] =
     CPL_MSG_BTN_CONNECT "|" CPL_MSG_BTN_DISCONNECT "|" CPL_MSG_BTN_AUTO "|" CPL_MSG_BTN_LOGS "|"
-    CPL_MSG_SET_AUTO "|" CPL_MSG_SET_LOG "|" CPL_MSG_SET_ON "|" CPL_MSG_SET_OFF "|" CPL_MSG_AUTO_WAIT "|"
+    CPL_MSG_BTN_CAMERA "|" CPL_MSG_SET_AUTO "|" CPL_MSG_SET_LOG "|" CPL_MSG_SET_ON "|" CPL_MSG_SET_OFF "|" CPL_MSG_AUTO_WAIT "|"
     CPL_MSG_AUTO_CRASH "|" CPL_MSG_AUTO_NO_HMI "|" CPL_MSG_AUTO_NO_USB "|" CPL_MSG_AUTO_PAUSE "\n"   /* en */
-    "Verbinden|Trennen|Autostart|Protokolle|Autostart:| Protokoll:|ein|aus|wartet|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
-    "Connexion|Déconnexion|Ouverture auto|Journaux|Auto :| Journal :|oui|non|attente|plantage|HMI absent|USB absent|pause\n"   /* fr */
-    "Collega|Scollega|Avvio automatico|Registri|Avvio:| Registro:|sì|no|attesa|errore|HMI assente|USB assente|pausa\n"   /* it */
-    "Conectar|Desconectar|Autoinicio|Registros|Inicio:| Registro:|sí|no|espera|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
-    "Verbinden|Loskoppelen|Auto-openen|Logbestanden|Auto:| Log:|aan|uit|wacht|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
-    "Ligar|Desligar|Início auto|Registos|Início:| Registo:|sim|não|espera|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
-    "Połącz|Rozłącz|Autostart|Logi|Autostart:| Logi:|wł.|wył.|czeka|awaria|brak HMI|brak USB|pauza\n";  /* pl */
+    "Verbinden|Trennen|Autostart|Protokolle|IP-Kamera|Autostart:| Protokoll:|ein|aus|wartet|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
+    "Connexion|Déconnexion|Ouverture auto|Journaux|Caméra IP|Auto :| Journal :|oui|non|attente|plantage|HMI absent|USB absent|pause\n"   /* fr */
+    "Collega|Scollega|Avvio automatico|Registri|Telecamera IP|Avvio:| Registro:|sì|no|attesa|errore|HMI assente|USB assente|pausa\n"   /* it */
+    "Conectar|Desconectar|Autoinicio|Registros|Cámara IP|Inicio:| Registro:|sí|no|espera|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
+    "Verbinden|Loskoppelen|Auto-openen|Logbestanden|IP-camera|Auto:| Log:|aan|uit|wacht|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
+    "Ligar|Desligar|Início auto|Registos|Câmara IP|Início:| Registo:|sim|não|espera|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
+    "Połącz|Rozłącz|Autostart|Logi|Kamera IP|Autostart:| Logi:|wł.|wył.|czeka|awaria|brak HMI|brak USB|pauza\n";  /* pl */
 
 /* Appends word (CPL_W_*) in lang to out (at most cap - 1 bytes in all); returns the new length. */
 static unsigned cpl_word_put(char *out, unsigned len, unsigned cap, int word, int lang) {
@@ -161,6 +161,19 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_WL_HAS_ADDRESS, "CarPlay wird gesucht...|À la recherche de CarPlay...|Cerco CarPlay...|Localizando CarPlay...|Zoeken naar CarPlay...|À procura do CarPlay...|Szukam CarPlay..."},
     {CPL_MSG_WL_NOT_STARTED, "CarPlay ist nicht gestartet|CarPlay ne s'est pas lancé|CarPlay non è partito|CarPlay no arrancó|CarPlay is niet gestart|O CarPlay não arrancou|CarPlay nie wystartował"},
     {CPL_MSG_WL_ASKING, "CarPlay auf dem iPhone wird gestartet...|Lancement de CarPlay sur l'iPhone...|Avvio CarPlay sull'iPhone...|Abriendo CarPlay en el iPhone...|CarPlay op de iPhone wordt gestart...|A abrir o CarPlay no iPhone...|Uruchamiam CarPlay na iPhonie..."},
+    /* the IP camera */
+    {CPL_MSG_CAM_CONNECT_PHONE, "USB-Tethering einschalten|Activez le partage USB|Attivare il tethering USB|Active el anclaje USB|Zet USB-tethering aan|Ative a partilha por USB|Włącz tethering USB"},
+    {CPL_MSG_CAM_ADDRESS, "Telefon gefunden...|Téléphone trouvé...|Telefono trovato...|Teléfono encontrado...|Telefoon gevonden...|Telefone encontrado...|Znaleziono telefon..."},
+    {CPL_MSG_CAM_OPENING, "Kamera wird geöffnet...|Ouverture de la caméra...|Apertura telecamera...|Abriendo la cámara...|Camera wordt geopend...|A abrir a câmara...|Otwieram kamerę..."},
+    {CPL_MSG_CAM_RUNNING, "Kamera ist aktiv|Caméra en marche|Telecamera in funzione|Cámara en funcionamiento|Camera is actief|Câmara em funcionamento|Kamera aktywna"},
+    {CPL_MSG_CAM_BUSY, "Zuerst Trennen drücken|Appuyez d'abord sur Déconnexion|Premere prima Scollega|Pulse antes Desconectar|Druk eerst op Loskoppelen|Prima primeiro Desligar|Najpierw naciśnij Rozłącz"},
+    {CPL_MSG_CAM_NO_LIST, "Keine Kamera in cameras.txt|Pas de caméra dans cameras.txt|Nessuna telecamera in cameras.txt|No hay cámara en cameras.txt|Geen camera in cameras.txt|Nenhuma câmara em cameras.txt|Brak kamery w cameras.txt"},
+    {CPL_MSG_CAM_NO_PHONE, "Kein Telefon mit USB-Tethering|Aucun téléphone en partage USB|Nessun telefono con tethering USB|Ningún teléfono con anclaje USB|Geen telefoon met USB-tethering|Nenhum telefone com partilha USB|Brak telefonu z tetheringiem USB"},
+    {CPL_MSG_CAM_USB_ERROR, "USB-Tethering fehlgeschlagen|Échec du partage USB|Tethering USB non riuscito|Falló el anclaje USB|USB-tethering mislukt|A partilha por USB falhou|Błąd tetheringu USB"},
+    {CPL_MSG_CAM_NO_ADDRESS, "Keine Adresse vom Telefon|Pas d'adresse du téléphone|Nessun indirizzo dal telefono|El teléfono no dio dirección|Geen adres van de telefoon|Sem endereço do telefone|Brak adresu z telefonu"},
+    {CPL_MSG_CAM_NO_ANSWER, "Kamera antwortet nicht|La caméra ne répond pas|La telecamera non risponde|La cámara no responde|Camera reageert niet|A câmara não responde|Kamera nie odpowiada"},
+    {CPL_MSG_CAM_FORMAT, "Kameraformat nicht unterstützt|Format de caméra non pris en charge|Formato telecamera non supportato|Formato de cámara no admitido|Cameraformaat niet ondersteund|Formato da câmara não suportado|Nieobsługiwany format kamery"},
+    {CPL_MSG_CAM_LOST, "Kameraverbindung verloren|Connexion à la caméra perdue|Connessione alla telecamera persa|Se perdió la conexión con la cámara|Cameraverbinding verbroken|Ligação à câmara perdida|Utracono połączenie z kamerą"},
     /* why a session ended */
     {CPL_MSG_RESULT_NO_DSP_ROUTE, "DSP-Route fehlt|Route DSP absente|Percorso DSP assente|Falta la ruta DSP|DSP-route ontbreekt|Falta a rota DSP|Nie ma trasy DSP"},
     {CPL_MSG_RESULT_WL_DONGLE, "WLAN-Adapter ausgefallen|Adaptateur Wi-Fi en panne|Adattatore Wi-Fi guasto|Adaptador Wi-Fi averiado|Wifi-adapter werkt niet|Adaptador Wi-Fi avariado|Awaria adaptera Wi-Fi"},

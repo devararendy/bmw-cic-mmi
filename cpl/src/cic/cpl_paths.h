@@ -324,6 +324,9 @@
  * LHD, 1 RHD; missing or anything else = 0. Set from the stick
  * (CPLSET/drive.txt), read by libcicplay at each Connect. */
 #define CPL_DRIVE_TXT CPL_DIR "/drive.txt"
+/* The IP camera (ipcam.c): "name URL" a line, the first one is used. Set from
+ * the stick (CPLSET/cameras.txt), read at each press of IP Camera. */
+#define CPL_CAMERAS_TXT CPL_DIR "/cameras.txt"
 /* Configurable button-hook mappings (key=action per line, cpl_buttons.h). Set
  * from the stick (CPLSET/buttons.txt), read by cpl_hmi at each Connect. */
 #define CPL_BUTTONS_TXT CPL_DIR "/buttons.txt"

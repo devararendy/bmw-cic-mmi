@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define KEEPALIVE_MS 20000u
+#define KEEPALIVE_MS 20000u /* at most; a shorter session timeout is asked at half its time */
 #define UA "cic-ipc/0.1"
 
 static void logf_(struct rtsp_client *c, const char *fmt, ...)
@@ -107,7 +107,9 @@ void rtsp_tick(struct rtsp_client *c, uint32_t now_ms)
             c->last_send_ms = now_ms;
         return;
     }
-    if (now_ms - c->last_send_ms >= KEEPALIVE_MS) {
+    /* Only for a server that announced a timeout. RootEncoder's (MAVVision) has none and writes its answer into the
+     * middle of the RTP on the same connection: the stream broke at the first keepalive (in the car, 2026-12-22). */
+    if (c->keepalive_ms && now_ms - c->last_send_ms >= c->keepalive_ms) {
         c->last_send_ms = now_ms;
         request(c, "OPTIONS", c->url, NULL); /* with Session: keeps the session alive on every server */
     }
@@ -314,8 +316,13 @@ static int on_response(struct rtsp_client *c, const char *head, size_t hlen, con
         if (header(head, hlen, "Session", v, sizeof v) != 0)
             return fail(c, "SETUP without Session");
         semi = strchr(v, ';');
-        if (semi)
+        if (semi) {
+            const char *t = strstr(semi, "timeout=");
+            int s = t ? atoi(t + 8) : 0;
+            if (s > 0)
+                c->keepalive_ms = s < (int)(KEEPALIVE_MS / 500u) ? (uint32_t)s * 500u : KEEPALIVE_MS;
             *semi = 0; /* ";timeout=60" */
+        }
         snprintf(c->session, sizeof c->session, "%s", v);
         if (header(head, hlen, "Transport", v, sizeof v) == 0 && !strstr(v, "interleaved"))
             return fail(c, "server refused TCP interleaving: %s", v);
@@ -336,6 +343,7 @@ static int on_response(struct rtsp_client *c, const char *head, size_t hlen, con
 static void au_reset(struct rtsp_client *c)
 {
     c->au_len = 0;
+    c->nal_at = 0;
     c->au_started = 0;
     c->au_bad = 0;
     c->au_idr = 0;
@@ -352,22 +360,52 @@ static void au_put(struct rtsp_client *c, const uint8_t *p, size_t n)
     c->au_len += n;
 }
 
+/* length4: the length of the NAL that ends here goes over its start code. */
+static void nal_end(struct rtsp_client *c)
+{
+    size_t n;
+    if (!c->length4 || c->au_bad || c->au_len < c->nal_at + 4)
+        return;
+    n = c->au_len - c->nal_at - 4;
+    c->au[c->nal_at] = (uint8_t)(n >> 24);
+    c->au[c->nal_at + 1] = (uint8_t)(n >> 16);
+    c->au[c->nal_at + 2] = (uint8_t)(n >> 8);
+    c->au[c->nal_at + 3] = (uint8_t)n;
+}
+
 static void nal_begin(struct rtsp_client *c, uint8_t hdr)
 {
     static const uint8_t sc[4] = {0, 0, 0, 1};
+    nal_end(c);
+    c->nal_at = c->au_len;
     au_put(c, sc, 4);
     au_put(c, &hdr, 1);
     if ((hdr & 31) == 5)
         c->au_idr = 1;
 }
 
+/* RootEncoder's server (MAVVision) repeats the SPS and PPS before each IDR with their start codes still on: a NAL that
+ * begins with 00 00 01 or 00 00 00 01. Annex B players forgive it; with lengths it would be a broken NAL. */
+static size_t start_code(const uint8_t *p, size_t n)
+{
+    if (n > 3 && !p[0] && !p[1] && p[2] == 1)
+        return 3;
+    return n > 4 && !p[0] && !p[1] && !p[2] && p[3] == 1 ? 4 : 0;
+}
+
 static void whole_nal(struct rtsp_client *c, const uint8_t *p, size_t n)
 {
-    uint8_t t = p[0] & 31;
+    size_t sc = start_code(p, n);
+    uint8_t t;
+    p += sc;
+    n -= sc;
+    t = p[0] & 31;
     if (t == 7)
         set_params(c, p, n, NULL, 0);
     else if (t == 8)
         set_params(c, NULL, 0, p, n);
+    if (c->length4 && (t < 1 || t > 5))
+        return; /* as with avcC: the parameter sets go by cb.params, and only slices to the decoder */
     nal_begin(c, p[0]);
     au_put(c, p + 1, n - 1);
 }
@@ -377,6 +415,7 @@ static void au_flush(struct rtsp_client *c)
     if (c->au_started && c->au_len) {
         if (c->in_fu)
             c->au_bad = 1; /* the last fragment never came */
+        nal_end(c);
         if (c->au_bad || (c->wait_idr && !c->au_idr)) {
             c->st.dropped_aus++;
         } else {
@@ -443,7 +482,7 @@ static void on_rtp(struct rtsp_client *c, const uint8_t *p, size_t n)
     p += h;
     n -= h;
     t = p[0] & 31;
-    if (t >= 1 && t <= 23) {
+    if ((t >= 1 && t <= 23) || start_code(p, n)) {
         c->in_fu = 0;
         whole_nal(c, p, n);
     } else if (t == 24) { /* STAP-A */
@@ -480,6 +519,7 @@ static void on_rtp(struct rtsp_client *c, const uint8_t *p, size_t n)
 
 int rtsp_input(struct rtsp_client *c, const uint8_t *data, size_t len)
 {
+    size_t at = 0; /* handled so far: moved out once, at the end */
     if (c->state == RTSP_FAILED)
         return -1;
     if (c->in_len + len > RTSP_IN_CAP)
@@ -488,36 +528,37 @@ int rtsp_input(struct rtsp_client *c, const uint8_t *data, size_t len)
     c->in_len += len;
 
     for (;;) {
-        size_t used = 0;
-        if (c->in_len == 0)
+        const uint8_t *in = c->in + at;
+        size_t have = c->in_len - at, used = 0;
+        if (have == 0)
             break;
-        if (c->in[0] == '$') {
+        if (in[0] == '$') {
             size_t plen;
-            if (c->in_len < 4)
+            if (have < 4)
                 break;
-            plen = ((size_t)c->in[2] << 8) | c->in[3];
-            if (c->in_len < 4 + plen)
+            plen = ((size_t)in[2] << 8) | in[3];
+            if (have < 4 + plen)
                 break;
-            if (c->in[1] == 0)
-                on_rtp(c, c->in + 4, plen);
+            if (in[1] == 0)
+                on_rtp(c, in + 4, plen);
             used = 4 + plen; /* channel 1: RTCP, ignored */
         } else {
-            const char *s = (const char *)c->in;
+            const char *s = (const char *)in;
             size_t i, hend = 0, clen = 0;
             char v[32];
-            for (i = 3; i < c->in_len; i++)
+            for (i = 3; i < have; i++)
                 if (s[i] == '\n' && s[i - 1] == '\r' && s[i - 2] == '\n' && s[i - 3] == '\r') {
                     hend = i + 1;
                     break;
                 }
             if (!hend) {
-                if (c->in_len > 8192)
+                if (have > 8192)
                     return fail(c, "garbage on the connection");
                 break;
             }
             if (header(s, hend, "Content-Length", v, sizeof v) == 0)
                 clen = (size_t)atoi(v);
-            if (c->in_len < hend + clen)
+            if (have < hend + clen)
                 break;
             if (strncmp(s, "RTSP/", 5) == 0) {
                 if (on_response(c, s, hend, s + hend, clen) != 0)
@@ -525,8 +566,11 @@ int rtsp_input(struct rtsp_client *c, const uint8_t *data, size_t len)
             } /* a request from the server (e.g. GET_PARAMETER): ignored */
             used = hend + clen;
         }
-        memmove(c->in, c->in + used, c->in_len - used);
-        c->in_len -= used;
+        at += used;
+    }
+    if (at) {
+        memmove(c->in, c->in + at, c->in_len - at);
+        c->in_len -= at;
     }
     return 0;
 }

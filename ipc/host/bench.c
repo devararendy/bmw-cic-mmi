@@ -17,6 +17,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -84,6 +85,11 @@ static void s_params(void *arg, const uint8_t *sps, size_t sl, const uint8_t *pp
 
 static void s_au(void *arg, const uint8_t *au, size_t len, int idr, uint32_t ts)
 {
+    if (getenv("IPC_TIMES")) { /* arrival time of every access unit, for latency measurements */
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        fprintf(stderr, "au %ld.%06d\n", (long)tv.tv_sec, (int)tv.tv_usec);
+    }
     (void)arg;
     (void)ts;
     if (!g_first_au++) {
@@ -126,7 +132,8 @@ static int verdict(void)
 #define CHECK(cond, ...) do { printf("%s ", (cond) ? "  ok " : " FAIL"); printf(__VA_ARGS__); printf("\n"); if (!(cond)) ok = 0; } while (0)
     CHECK(g_sps.width_mbs * 16 <= DSP_MAX_WIDTH, "coded width %u <= %u", g_sps.width_mbs * 16, DSP_MAX_WIDTH);
     CHECK(mbs <= DSP_MAX_MBS, "%u macroblocks <= %u", mbs, DSP_MAX_MBS);
-    CHECK(g_sps.profile_idc == 66 || g_sps.profile_idc == 77, "profile %u is Baseline (66) or Main (77)", g_sps.profile_idc);
+    CHECK(g_sps.profile_idc == 77 || g_sps.profile_idc == 100, "profile %u is Main (77) or High (100)", g_sps.profile_idc);
+    CHECK(g_cabac == 1, "CABAC (the DSP's decoder has no CAVLC)");
     CHECK(g_sps.chroma_format_idc == 1 && g_sps.bit_depth_luma == 8 && g_sps.frame_mbs_only,
           "8-bit 4:2:0 progressive");
     CHECK(g_max_au <= 0x40000, "largest access unit %lu bytes <= 256 KiB (vdd's NAL ceiling)", g_max_au);

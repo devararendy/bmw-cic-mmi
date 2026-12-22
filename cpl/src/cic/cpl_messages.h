@@ -18,6 +18,7 @@
 #define CPL_MSG_BTN_DISCONNECT "Disconnect"
 #define CPL_MSG_BTN_AUTO "Auto-open"
 #define CPL_MSG_BTN_LOGS "Logging"
+#define CPL_MSG_BTN_CAMERA "IP Camera"
 
 /* ---- Connect ---- */
 #define CPL_MSG_UNSUPPORTED_VERSION "Unsupported Version" /* no profile */
@@ -143,6 +144,20 @@
 #define CPL_MSG_WL_HAS_ADDRESS "Looking for CarPlay..."
 #define CPL_MSG_WL_NOT_STARTED "CarPlay did not start"
 #define CPL_MSG_WL_ASKING "Starting CarPlay on iPhone..."
+
+/* ---- IP camera ---- */
+#define CPL_MSG_CAM_CONNECT_PHONE "Turn on USB tethering"
+#define CPL_MSG_CAM_ADDRESS "Phone found..."
+#define CPL_MSG_CAM_OPENING "Opening camera..."
+#define CPL_MSG_CAM_RUNNING "Camera running"
+#define CPL_MSG_CAM_BUSY "Press Disconnect first" /* the other kind of session runs */
+#define CPL_MSG_CAM_NO_LIST "No camera in cameras.txt"
+#define CPL_MSG_CAM_NO_PHONE "No phone with USB tethering"
+#define CPL_MSG_CAM_USB_ERROR "USB tethering failed"
+#define CPL_MSG_CAM_NO_ADDRESS "No address from the phone"
+#define CPL_MSG_CAM_NO_ANSWER "Camera did not answer"
+#define CPL_MSG_CAM_FORMAT "Camera format not supported"
+#define CPL_MSG_CAM_LOST "Camera connection lost"
 
 /* ---- Why a session ended (shown when it ends) ---- */
 #define CPL_MSG_RESULT_IAP2_ENDED "iPhone disconnected"

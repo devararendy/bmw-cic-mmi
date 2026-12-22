@@ -99,6 +99,24 @@ The scroll wheel as the iDrive knob: `mfl_wheel=knob`, `mfl_wheel_press=select`,
 
 If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
+## IP camera (`CPLSET/cameras.txt`)
+
+Experimental, not yet tried in a car. The **IP Camera** button on the CarPlay page shows one RTSP camera, reached over the USB
+tethering of an Android phone in the glovebox USB port. Put the camera in `CPLSET/cameras.txt` on the stick and install again:
+
+```
+Belakang rtsp://{gw}:8554/live
+```
+
+- `{gw}` is the tethering phone itself (e.g. an RTSP server app on it). Otherwise an IPv4 address; no host names, no
+  `user:password@`. The first line is used.
+- H.264 Main or High with CABAC and without B-frames (the DSP's decoder has no CAVLC, so no Baseline), at most 480 lines and 2400 macroblocks: 854x480 or 640x480, not 1280x720.
+- CarPlay and the camera cannot run at the same time: press Disconnect before changing over.
+- If the picture stops for 3 seconds the session ends and the CIC's own screen comes back.
+- It does not react to reverse gear. The CIC's own PDC or camera view still has priority. **Not a substitute for looking.**
+
+Without a press of the button none of its code runs. It is removed with CarPlay.
+
 ## Languages
 
 The CarPlay page follows the language set on the CIC: the button labels, the settings line under them and the status

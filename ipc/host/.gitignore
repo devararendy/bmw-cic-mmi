@@ -1,3 +1,8 @@
 ipc_bench
+cic_test
+obj/
 *.h264
 *.dSYM/
+rtsp_test
+dsp_check
+replay_test

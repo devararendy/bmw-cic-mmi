@@ -347,7 +347,9 @@ def build_libcicplay(t, b, mbedtls):
                         + ['-I' + rel(opus / d) for d in ('', 'include', 'celt', 'silk', 'silk/fixed')])
     objs += compile_all(t, [opus / 'celt/sh4/celt_sh4.S', opus / 'silk/sh4/silk_sh4.S'], b / 'obj/opus',
                         ['-m4', '-ml', '-fPIC'])
-    lib_flags = ['-std=gnu99', '-I' + rel(SRC / 'common'), '-I' + rel(SRC),
+    # The IP camera's portable half (RNDIS, RTSP): shared with the Mac bench in ipc/host.
+    ipc = REPO / 'ipc/src'
+    lib_flags = ['-std=gnu99', '-I' + rel(SRC / 'common'), '-I' + rel(SRC), '-I' + rel(ipc),
                  '-I' + rel(ROOT / 'third_party/monocypher/src'), '-I' + rel(ROOT / 'third_party/monocypher/src/optional'),
                  '-I' + rel(faad / 'include'),
                  '-I' + rel(opus / 'include')] + lwip_inc + common
@@ -362,6 +364,7 @@ def build_libcicplay(t, b, mbedtls):
     for d in ('common', 'mfi', 'iap2', 'airplay', 'wired', 'net', 'bt', 'wireless', 'cic'):
         lib_srcs += sorted((SRC / d).glob('*.c'))
     lib_srcs += third_party_sources('monocypher')
+    lib_srcs += [ipc / 'net/rndis.c', ipc / 'rtsp/rtsp_client.c']
     objs += compile_all(t, [f for f in lib_srcs if f not in fast_srcs], b / 'obj/cicplay', lib_flags)
     # playfair (FairPlay v3, screen mirroring) reads its byte buffers through uint32_t pointers: no strict aliasing.
     objs += compile_all(t, third_party_sources('playfair'), b / 'obj/playfair', lib_flags + ['-fno-strict-aliasing'])
