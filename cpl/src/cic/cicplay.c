@@ -70,10 +70,13 @@
 #include "net/cp_net.h"
 #include "audio.h"
 #include "audio_dra300.h"
+#include "ipcam.h"
+#include "replay_wait.h"
 #include "usb_iphone.h"
 #include "video.h"
 #include "rgb_mailbox.h"
 #include "usb_qnx.h"
+#include "usb_rndis_qnx.h"
 #include "usb_rtl8821cu_qnx.h"
 #include "voice_qnx.h"
 #include "net/cp_mdns.h"
@@ -166,6 +169,8 @@ static size_t g_gop_len, g_gop_cap;
 static uint32_t g_gop_lens[MIRROR_GOP_MAX_FRAMES];
 static int g_gop_n;
 static int g_gop_over;      /* past the cap since the last IDR */
+static long long g_gop_idr_ms;   /* when the last IDR came, 0 none in this stream */
+static long g_gop_gap_ms;        /* between the last two, 0 unknown */
 
 /* Separate mutexes for video (s->video, s->video_cfg*) and audio (s->audio,
  * s->slots, s->audio_streams) against the AirPlay threads (callbacks) and the
@@ -176,6 +181,7 @@ static pthread_mutex_t g_video_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_route_req = 0;       /* plugin: 1 = the CIC's video route is ours */
 static int g_route_on = 0;                 /* worker: what was last applied */
+static int g_cam_session = 0;              /* worker: an IP camera session (cam_worker), no phone and no sound */
 void cicplay_l1_release(const char *why);  /* rgb_route.c: L1 handed back, the camera bound back (idempotent) */
 static volatile int g_want_key_frame = 0;  /* an IDR is needed: the decoder has no references (KEY_FRAME_NEED) */
 static volatile int g_want_catch_up = 0;   /* an IDR would let the DSP drop what it is behind on (KEY_FRAME_CATCH_UP) */
@@ -337,7 +343,7 @@ static void media_apply(struct session *s)
     /* FACBMIC is opened at the first picture and kept open until the session
      * ends (voice_stop), route or not: a call or Siri with the picture hidden
      * still needs it, and BMW's speech service must not get it first. */
-    if (want)
+    if (want && !g_cam_session)
         voice_capture_want(1);
     if (want) {
         LOGI(TAG, "video route ours: DSP output on");
@@ -351,6 +357,9 @@ static void media_apply(struct session *s)
             video_configure(s->video, VIDEO_H264, s->video_cfg, s->video_cfg_len);
         pthread_mutex_unlock(&g_video_lock);
 
+        g_want_key_frame = 1;      /* frames were dropped until now */
+        if (g_cam_session)
+            return;                /* a picture only: the DRA300 is left alone */
         pthread_mutex_lock(&g_audio_lock);
         {
             struct dra_out_cfg c;
@@ -366,7 +375,6 @@ static void media_apply(struct session *s)
             media_open_stream(s, i);
         media_open_mirror_audio(s);
         pthread_mutex_unlock(&g_audio_lock);
-        g_want_key_frame = 1;      /* frames were dropped until now */
     } else {
         LOGI(TAG, "video route given back: DSP output off");
         media_close(s);
@@ -562,9 +570,12 @@ static int au_has_idr(const uint8_t *data, size_t len)
 /* Caller holds g_video_lock. */
 static void gop_add(const uint8_t *data, size_t len)
 {
-    if (au_has_idr(data, len))
+    if (au_has_idr(data, len)) {
+        long long now = mono_ms();
+        g_gop_gap_ms = g_gop_idr_ms ? (long)(now - g_gop_idr_ms) : 0;
+        g_gop_idr_ms = now;
         gop_clear();
-    else if (g_gop_n == 0 || g_gop_over)
+    } else if (g_gop_n == 0 || g_gop_over)
         return;                   /* no IDR kept: nothing to add to */
     if (g_gop_n >= MIRROR_GOP_MAX_FRAMES || g_gop_len + len > MIRROR_GOP_MAX_BYTES) {
         LOGI(TAG, "mirroring: %d frames (%lu KB) since the last IDR: no more kept until the next one", g_gop_n,
@@ -615,6 +626,33 @@ static void mirror_replay(struct session *s)
         LOGD(TAG, "mirroring: %d frames, %lu KB given again", n, (unsigned long)(off / 1024));
 }
 
+/* Worker, an IP camera session: 1 while the camera's next IDR is worth waiting for (replay_wait.h). */
+static long long g_cam_ask_ms;             /* when the pending ask was first seen here, 0 none pending */
+static int cam_replay_wait(void)
+{
+    long long now = mono_ms();
+    int n, wait;
+    long age, gap;
+    if (!g_want_key_frame) {               /* served by a live IDR (on_mirror_frame) */
+        g_cam_ask_ms = 0;
+        return 0;
+    }
+    if (!g_cam_ask_ms)
+        g_cam_ask_ms = now;
+    pthread_mutex_lock(&g_video_lock);
+    n = g_gop_n;
+    age = g_gop_idr_ms ? (long)(now - g_gop_idr_ms) : 0;
+    gap = g_gop_gap_ms;
+    pthread_mutex_unlock(&g_video_lock);
+    wait = n > 0 && replay_wait(age, gap, (long)(now - g_cam_ask_ms));
+    if (wait && now == g_cam_ask_ms)
+        LOGI(TAG, "camera: key frame wanted: the last IDR is %ld ms old (interval %ld ms): waiting for the next one",
+             age, gap);
+    if (!wait)
+        g_cam_ask_ms = 0;
+    return wait;
+}
+
 /* Worker: serves a key frame ask once the route is ours, at most every 500 ms (since: ms since the last one served).
  * CarPlay: either reason sends the phone forceKeyFrame. Screen mirroring: no IDR can be asked of the sender. An ask
  * for lost references gives the kept frames since its last IDR again (mirror_replay); a catch-up ask (the DSP is
@@ -635,6 +673,8 @@ static int key_frame_serve(struct session *s, struct airplay_server *airplay, lo
                 LOGD(TAG, "mirroring: the DSP is behind: nothing given again (%lu catch-up asks)",
                      g_mirror_cu_skipped);
         }
+        if (g_cam_session && cam_replay_wait())
+            return 0;
         if (!g_want_key_frame || since < 500)
             return 0;
         g_want_key_frame = 0;
@@ -675,6 +715,8 @@ static void on_mirror_stream(void *user, int on)
     s->mirror_cfg_len = 0;
     g_mirror_live = on;
     gop_clear();
+    g_gop_idr_ms = 0;
+    g_gop_gap_ms = 0;
     if (s->video) {
         video_close(s->video);
         s->video = video_open(NULL, NULL);
@@ -717,6 +759,12 @@ static void on_mirror_frame(void *user, const uint8_t *data, size_t len)
     struct session *s = user;
     pthread_mutex_lock(&g_video_lock);
     gop_add(data, len);
+    /* A camera's live IDR serves the ask that waits for it. Before the frame goes in: if the ring does not take it,
+     * video_dsp asks again. */
+    if (g_cam_session && s->video && g_want_key_frame && au_has_idr(data, len)) {
+        g_want_key_frame = 0;
+        LOGI(TAG, "camera: the next IDR came: nothing given again");
+    }
     if (s->video)
         video_frame_length4(s->video, data, len);
     pthread_mutex_unlock(&g_video_lock);
@@ -1489,20 +1537,11 @@ static void cpu_log(const struct cpu_mark *a, const struct cpu_mark *b)
 /* ---------------- worker ---------------- */
 int cicplay_stopping(void);
 static void on_usb_restart(int up);
-static void *worker(void *arg)
+
+/* What every session's worker does first: signals, the log, its priority. */
+static void worker_setup(void)
 {
-    struct session s;
-    struct usb_iphone usb;
-    struct cp_mfi *mfi = NULL;
-    struct cp_rtl_qnx *rtl_qnx = NULL;
-    struct cp_wireless *wireless_ctx = NULL;
-    struct iap2_client *iap2 = NULL;
-    int usb_open = 0, input_running = 0, wireless = 0;
-    pthread_t input_tid;
     sigset_t set;
-    (void)arg;
-    memset(&s, 0, sizeof(s));
-    memset(&usb, 0, sizeof(usb));
 
     /* HmiMain's signal dispositions are not ours to change, so block SIGPIPE
      * here instead: every thread started below inherits the mask, and a write
@@ -1514,12 +1553,6 @@ static void *worker(void *arg)
 
     log_setup();
     LOGI(TAG, "=== libcicplay " CPL_VERSION " ===");
-    g_start_sent_ms = 0;
-    g_phone_came = 0;
-    pthread_mutex_lock(&g_lock);
-    g_location_wanted = 0;
-    g_loc_logged_flags = ~0u;
-    pthread_mutex_unlock(&g_lock);
     pthread_once(&g_wake_once, wake_init);
     {
         struct sched_param sp;
@@ -1539,6 +1572,134 @@ static void *worker(void *arg)
         LOGI(TAG, "worker priority %d (policy %d), inherited by the receive threads", sp.sched_priority,
              policy);
     }
+}
+
+/* ---------------- IP camera session ---------------- */
+/* The camera's stream takes the screen mirroring stream's way to the DSP: like a mirroring sender, a camera cannot be
+ * asked for an IDR, so the frames since its last one are kept and given again when the route opens. No MFi, no
+ * AirPlay, no sound; the picture's route, L1 and the camera guard are the plugin's, as for CarPlay. */
+
+static void on_cam_step(void *user, enum ipcam_step step)
+{
+    (void)user;
+    status(step == IPCAM_WAIT_PHONE     ? CPL_MSG_CAM_CONNECT_PHONE
+           : step == IPCAM_WAIT_ADDRESS ? CPL_MSG_CAM_ADDRESS
+           : step == IPCAM_OPENING      ? CPL_MSG_CAM_OPENING
+                                        : CPL_MSG_CAM_RUNNING);
+}
+
+static void on_cam_frame(void *user, const uint8_t *data, size_t len)
+{
+    (void)on_mirror_wanted(user);    /* this thread's scheduling, as the mirroring stream's */
+    on_mirror_frame(user, data, len);
+}
+
+static const char *cam_end_text(enum ipcam_end e)
+{
+    switch (e) {
+    case IPCAM_END_NO_PHONE: return CPL_MSG_CAM_NO_PHONE;
+    case IPCAM_END_USB: return CPL_MSG_CAM_USB_ERROR;
+    case IPCAM_END_NO_ADDRESS: return CPL_MSG_CAM_NO_ADDRESS;
+    case IPCAM_END_NO_CAMERA: return CPL_MSG_CAM_NO_ANSWER;
+    case IPCAM_END_FORMAT: return CPL_MSG_CAM_FORMAT;
+    default: return CPL_MSG_CAM_LOST;
+    }
+}
+
+static void *cam_worker(void *arg)
+{
+    struct session s;
+    struct ipcam_cfg cc;
+    struct ipcam *cam;
+    char name[64], url[256];
+    long long last_idr = 0;
+    (void)arg;
+    memset(&s, 0, sizeof(s));
+    memset(&cc, 0, sizeof(cc));
+    worker_setup();
+    g_route_on = 0;
+    g_cam_session = 1;
+
+    if (!ipcam_read_list(CPL_CAMERAS_TXT, name, sizeof(name), url, sizeof(url))) {
+        LOGE(TAG, "[cicplay.cam.no_list] no camera in " CPL_CAMERAS_TXT);
+        snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_CAM_NO_LIST);
+        goto out;
+    }
+    LOGI(TAG, "IP camera \"%s\"", name);
+    video_dsp_set_key_frame_request(on_key_frame_request, NULL);
+    if (cpr_prepare() != 0) {
+        LOGE(TAG, "rgb.prepare.failed: no mailbox or BAR2 (above): no picture is possible");
+        snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_NO_DSP_ROUTE);
+        goto out;
+    }
+    g_rgb_offered = 1;
+    cpr_set_stream_on(1);
+    g_want_key_frame = 0;
+    g_want_catch_up = 0;
+    g_cam_ask_ms = 0;
+    on_mirror_stream(&s, 1);
+
+    cc.url = url;
+    cc.open = cp_rndis_qnx_open;
+    cc.cancelled = cicplay_stopping;
+    cc.step = on_cam_step;
+    cc.config = on_mirror_config;
+    cc.frame = on_cam_frame;
+    cc.user = &s;
+    cam = ipcam_start(&cc);
+    if (!cam)
+        snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_THREAD_ERROR);
+    while (cam && !g_stop) {
+        enum ipcam_end e;
+        worker_wait(200);
+        media_apply(&s);
+        if (key_frame_serve(&s, NULL, (long)(mono_ms() - last_idr)))
+            last_idr = mono_ms();
+        e = ipcam_ended(cam);
+        if (e != IPCAM_RUNNING && !g_stop) {
+            snprintf(g_result, sizeof(g_result), "%s", cam_end_text(e));
+            break;
+        }
+    }
+    ipcam_stop(cam);                /* no callback after it */
+out:
+    video_dsp_set_key_frame_request(NULL, NULL);
+    cpr_set_stream_on(0);
+    g_rgb_offered = 0;
+    media_close(&s);
+    g_route_on = 0;
+    mirror_stop();                  /* the kept frames freed, g_mirror_live and g_mirror_ready 0 */
+    g_cam_session = 0;
+    if (!g_result[0])
+        snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_STOPPED);
+    LOGI(TAG, "RESULT %s", g_result);
+    status(CPL_MSG_SESSION_ENDED);
+    g_busy = 0;
+    return NULL;
+}
+
+/* ---------------- CarPlay session ---------------- */
+static void *worker(void *arg)
+{
+    struct session s;
+    struct usb_iphone usb;
+    struct cp_mfi *mfi = NULL;
+    struct cp_rtl_qnx *rtl_qnx = NULL;
+    struct cp_wireless *wireless_ctx = NULL;
+    struct iap2_client *iap2 = NULL;
+    int usb_open = 0, input_running = 0, wireless = 0;
+    pthread_t input_tid;
+    (void)arg;
+    memset(&s, 0, sizeof(s));
+    memset(&usb, 0, sizeof(usb));
+
+    worker_setup();
+    g_start_sent_ms = 0;
+    g_phone_came = 0;
+    pthread_mutex_lock(&g_lock);
+    g_location_wanted = 0;
+    g_loc_logged_flags = ~0u;
+    pthread_mutex_unlock(&g_lock);
     LOGI(TAG, "TCP ACK: once at the end of each USB transfer");
 
     if (!(mfi = cp_mfi_local_load(CPL_MFI_DIR))) {
@@ -1994,7 +2155,7 @@ out:
 }
 
 /* ---------------- exported API (CPPlugin, dlsym) ---------------- */
-int cicplay_start(void)
+static int session_start(void *(*main_fn)(void *))
 {
     pthread_attr_t a;
     pthread_t t;
@@ -2012,13 +2173,19 @@ int cicplay_start(void)
     pthread_attr_init(&a);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&a, 512 * 1024);
-    if (pthread_create(&t, &a, worker, NULL) != 0) {
+    if (pthread_create(&t, &a, main_fn, NULL) != 0) {
         g_busy = 0;
         snprintf(g_status, sizeof(g_status), "error creating thread");
         return -1;
     }
     return 0;
 }
+
+int cicplay_start(void) { return session_start(worker); }
+
+/* The IP camera of cameras.txt instead of CarPlay: the same session for CPPlugin (busy, status, video ready, route,
+ * stop), one of the two at a time. Returns as cicplay_start. */
+int cicplay_camera_start(void) { return session_start(cam_worker); }
 
 int cicplay_busy(void) { return g_busy; }
 

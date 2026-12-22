@@ -1,0 +1,10 @@
+# IP camera for the "IP Camera" button (copied to /mnt/hbdebug/cpl/cameras.txt on install).
+# One camera per line: name, then its RTSP URL. The first camera is used; lines starting with # are comments.
+#
+#   {gw}  stands for the phone whose USB tethering the CIC uses (its address changes every time).
+#   Otherwise an IPv4 address, no host name. user:password@ is not supported yet.
+#
+# The stream: H.264 Main or High (CABAC, no B-frames), not Baseline; at most 480 lines and 2400 macroblocks
+# (854x480, 800x480, 640x480 are fine; 1280x720 is not). Set an IP camera to its substream.
+
+Belakang rtsp://{gw}:8554/live

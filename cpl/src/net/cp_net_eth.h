@@ -23,6 +23,9 @@ struct cp_net_eth_cfg {
     uint16_t mtu;       /* 0 -> 1500 */
     cp_net_eth_tx_fn tx;
     void *tx_user;
+    /* The IP camera's interface (src/cic/ipcam.c); both 0 for the SoftAP. */
+    int dhcp;           /* ask the other side for an address (ipv4 and netmask are not used) */
+    int rx_no_l4_check; /* TCP/UDP checksums not checked on receive: Android leaves them unfinished over RNDIS */
 };
 
 struct cp_net_eth *cp_net_eth_start(const struct cp_net_eth_cfg *cfg);
@@ -56,6 +59,9 @@ struct cp_net_eth_counters {
     unsigned long tx_tcp_again;  /* of those, starting before the highest byte sent: our retransmissions */
 };
 void cp_net_eth_counters(const struct cp_net_eth *e, struct cp_net_eth_counters *out);
+
+/* cfg.dhcp: 1 once an address is there. gw: the router, or the DHCP server if it named none. */
+int cp_net_eth_dhcp_bound(struct cp_net_eth *e, uint8_t ip[4], uint8_t gw[4]);
 
 struct netif *cp_net_eth_netif(struct cp_net_eth *e);
 void cp_net_eth_ipv6(const struct cp_net_eth *e, uint8_t out[16]);

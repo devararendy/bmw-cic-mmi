@@ -55,7 +55,11 @@
 #define ARP_TABLE_SIZE                  8
 #define ARP_QUEUEING                    1
 #define LWIP_ICMP                       1
-#define LWIP_DHCP                       0   /* we run our own DHCP server (cp_dhcpd.c), not a client */
+/* The client, for the IP camera's interface only (cp_net_eth_cfg.dhcp: the tethered phone is the server). CarPlay's
+ * interfaces never start it; wireless CarPlay has our own server (cp_dhcpd.c). */
+#define LWIP_DHCP                       1
+#define LWIP_DHCP_DOES_ACD_CHECK        0
+#define LWIP_ACD                        0
 /* ip4_input drops every packet from 0.0.0.0 unless this is defined, and that is the source of a phone's DHCP
  * DISCOVER and REQUEST: without it our server never sees them. Port 67, in network order. */
 #define LWIP_IP_ACCEPT_UDP_PORT(port)   ((port) == PP_NTOHS(67))
@@ -175,6 +179,9 @@ void cp_net_ack_hook(struct tcp_pcb *pcb);
 #define MIB2_STATS                      0
 /* LWIP_DEBUG is tested with #ifdef: leave it undefined for no debug code. */
 #define LWIP_CHECKSUM_ON_COPY           1
+/* Every netif checks and makes all checksums (netif_add's default) but the IP camera's, which does not check TCP's
+ * and UDP's on receive (cp_net_eth_cfg.rx_no_l4_check). */
+#define LWIP_CHECKSUM_CTRL_PER_NETIF    1
 /* The Internet checksum: lwIP's algorithm 3 (32-bit words, 17 SH4 instructions per 8 bytes at -Os against
  * algorithm 2's 7 per 2: ~2000 fewer per 1440-byte segment; same result). Every call goes through
  * cp_lwip_chksum (src/net/cp_net.c), which times those over 512 bytes for the timing net rx line and calls
