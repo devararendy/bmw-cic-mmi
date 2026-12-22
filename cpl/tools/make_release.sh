@@ -1,0 +1,51 @@
+#!/bin/bash
+# The two zips of a release of this fork, for a FAT32 USB stick:
+#   SCRCPY_SERVER=<scrcpy-server-v5.1> cpl/tools/make_release.sh <upstream's cic_install-*.zip> <version> [binaries] [out]
+#   <out>/cic_install-<version>.zip    upstream's install-menu stick with our CarPlay plugin and the Android screen
+#   <out>/cic_uninstall-<version>.zip  removes CarPlay and the Android screen by itself, without the menu
+# Built on make_test_stick.sh, but with upstream's default settings (CPLSET), as a first install needs them. No MFi identity.
+set -euo pipefail
+CPL=$(cd "$(dirname "$0")/.." && pwd); ZIP=${1:?upstream zip}; V=${2:?version}; BIN=${3:-$CPL/out/gcc14}; OUT=${4:-$CPL/out/release-$V}
+[ ! -e "$OUT" ] || { echo "$OUT exists: remove it first" >&2; exit 1; }
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir -p "$T/rel" "$T/out" "$OUT"; OUT=$(cd "$OUT" && pwd)
+unzip -q "$ZIP" -d "$T/rel"
+bash "$CPL/tools/make_test_stick.sh" "$T/rel" "$BIN" "$T/out" >/dev/null
+K=$T/out/stick-test R=$T/out/stick-recovery
+cp "$T/rel"/CPLSET/* "$K/CPLSET/"
+echo "$V" > "$K/VERSION"
+cp "$T/rel"/{NOTICE,AAPLUGIN-LICENSE.md,AAPLUGIN-NOTICE.md} "$R/"   # its CPL/dspload is AAPlugin's
+cat > "$K/README.txt" <<E
+Apple CarPlay and Android screen (scrcpy) for the BMW CIC HIGH - $V
+https://github.com/devararendy/bmw-cic-mmi  (based on https://github.com/wdijahah/bmw-cic-mmi)
+
+EXPERIMENTAL. The Android screen was tried in one car only (BMW E84, HmiMain 9283417A). At your own risk.
+The menu shows upstream's version number.
+
+INSTALL
+1. Code the CIC: REMOTE_HMI = aktiv, SVS = aktiv.
+2. Copy everything in this zip to the root of an empty FAT32 USB stick.
+3. CarPlay also needs your own MFi identity: MFI/certificate.p7b and MFI/identity.pk8 on the stick. It is not included.
+   The Android screen does not need it.
+4. Start the CIC fully, plug the stick into the glove box port, choose Install CarPlay (or Update CarPlay).
+   Do not switch the ignition off or pull the stick before the CIC has restarted.
+
+ANDROID SCREEN
+Phone: Android 11 or later, Developer options > USB debugging on. Connect it to the glove box port, unlocked, then
+Multimedia > Apple CarPlay > Android, and accept "Allow USB debugging" on the phone. Use your own phone only.
+Settings: CPLSET/android.txt, then Update CarPlay again. Do not watch video or operate apps while driving.
+
+UNINSTALL
+Plug this stick in again and choose Uninstall CarPlay. If the menu does not come up, use cic_uninstall-$V.zip.
+E
+cat > "$R/README.txt" <<E
+Removes Apple CarPlay and the Android screen from the BMW CIC, with settings and pairing - $V
+
+There is no menu and no question: it starts by itself. Android Auto (AAPlugin) stays.
+1. Copy everything in this zip to the root of an EMPTY FAT32 USB stick.
+2. Start the CIC fully, plug the stick into the glove box port and wait until the CIC has restarted.
+3. Take the stick out and delete these files from it.
+E
+for d in "$K" "$R"; do (cd "$d" && find . -type f ! -name SHA256SUMS.txt | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS.txt); done
+[ ! -e "$K/MFI" ] || { echo "MFi identity in the package" >&2; exit 1; }
+(cd "$K" && zip -qrX "$OUT/cic_install-$V.zip" .); (cd "$R" && zip -qrX "$OUT/cic_uninstall-$V.zip" .)
+(cd "$OUT" && shasum -a 256 *.zip | tee SHA256SUMS.txt)
