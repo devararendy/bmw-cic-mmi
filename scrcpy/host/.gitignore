@@ -1,0 +1,11 @@
+mirror_bench
+*.dSYM/
+bench_key.pem
+*.h264
+*.aac
+*.png
+adb_test
+cic_bench
+*.o
+*.adbd
+*.log

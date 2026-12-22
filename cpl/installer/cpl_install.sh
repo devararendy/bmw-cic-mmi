@@ -15,9 +15,9 @@
 #         never touched.
 # The AirPlay/lockdown state in /mnt/hbdebug/cpl/state is never touched.
 
-# Switch files the stick sets. logs.on, name.txt, drive.txt and buttons.txt are only ever set from the stick, never
+# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt and android.txt are only ever set from the stick, never
 # removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; without one on the stick the car keeps what it has).
-CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt"
+CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt android.txt"
 CPL_SWITCHES="nosvs.on"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"
 
@@ -142,6 +142,10 @@ cpl_install() {
     cpl_dsp || return 1
     prog "50 COPYING FILES"
     inst "$CPAY/libcicplay.so" "$CDIR/libcicplay.so" 644 || return 1
+    # scrcpy's server, for the Android button only: CarPlay goes on without it.
+    if [ -f "$CPAY/scrcpy-server" ]; then
+        inst "$CPAY/scrcpy-server" "$CDIR/scrcpy-server" 644 || echo "SCRCPY_SERVER_FAILED"
+    fi
     inst "$CPAY/auxsrc" "$CDIR/auxsrc" 755 || return 1
     # The MFi identity, from the stick's MFI/: certificate.p7b and identity.pk8 (the key, PKCS#8 DER).
     MFI="$USB/MFI"

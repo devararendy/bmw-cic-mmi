@@ -324,6 +324,11 @@
  * LHD, 1 RHD; missing or anything else = 0. Set from the stick
  * (CPLSET/drive.txt), read by libcicplay at each Connect. */
 #define CPL_DRIVE_TXT CPL_DIR "/drive.txt"
+/* Android screen mirroring (android_mirror.c): scrcpy's server, from the stick (CPL/scrcpy-server); its settings, from
+ * the stick (CPLSET/android.txt), read at each press of Android; and the key the phone is asked to allow. */
+#define CPL_SCRCPY_SERVER CPL_DIR "/scrcpy-server"
+#define CPL_ANDROID_TXT CPL_DIR "/android.txt"
+#define CPL_ADB_KEY CPL_STATE_DIR "/adbkey.pem"
 /* Configurable button-hook mappings (key=action per line, cpl_buttons.h). Set
  * from the stick (CPLSET/buttons.txt), read by cpl_hmi at each Connect. */
 #define CPL_BUTTONS_TXT CPL_DIR "/buttons.txt"

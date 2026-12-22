@@ -1,0 +1,67 @@
+#!/bin/bash
+# Compile CarPlay's five binaries with the self-built GCC 14 SH-4 toolchain instead of QNX Momentics.
+#   cpl/tools/build_gcc14.sh [out dir]      (default cpl/out/gcc14)   TOOLCHAIN=/other/install
+# It gives cpl/tools/build.py the Momentics names it expects and calls its build functions; build.py is unchanged.
+# Only the binaries: no USB stick is made (that also needs the DSP blobs and the icons).
+set -euo pipefail
+CPL=$(cd "$(dirname "$0")/.." && pwd); OUT=${1:-$CPL/out/gcc14}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+TC=${TOOLCHAIN:-$HOME/toolchain-sh4-qnx/install}; T=sh-unknown-nto-qnx6.3.0
+[ -x "$TC/bin/$T-gcc" ] || { echo "no $TC/bin/$T-gcc (set TOOLCHAIN)" >&2; exit 1; }
+H=$OUT/momentics/host; G=$H/usr/lib/gcc-lib/$T/3.3.5/pic; L=$OUT/momentics/target/shle/lib; mkdir -p "$H/usr/bin" "$G" "$L"
+for n in gcc-3.3.5:gcc g++-3.3.5:g++ as:as ar:ar strip:strip; do ln -sf "$TC/bin/$T-${n#*:}" "$H/usr/bin/ntosh-${n%%:*}"; done
+ln -sf "$TC/$T/lib/libc.so.2" "$L/libc.so.2"
+# build.py links CPPlugin.so with ld itself, without the page size gcc passes on. This ld's own default is 128 bytes, and
+# the CIC cannot map such a file: HmiMain then starts without the plugin (seen in the car, 2026-12-22).
+rm -f "$H/usr/bin/ntosh-ld"
+printf '#!/bin/sh\nexec "%s" -z max-page-size=0x1000 -z common-page-size=0x1000 "$@"\n' "$TC/bin/$T-ld" > "$H/usr/bin/ntosh-ld"
+chmod +x "$H/usr/bin/ntosh-ld"
+# GCC 14 calls _movmem_i4.o what GCC 3.3.5 called _movstr_i4.o; it carries both sets of names.
+A=$("$TC/bin/$T-gcc" -print-libgcc-file-name); D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cp "$A" "$D/libgcc.a"
+(cd "$D" && "$TC/bin/$T-ar" x libgcc.a _movmem_i4.o && mv _movmem_i4.o _movstr_i4.o &&
+  "$TC/bin/$T-ar" q libgcc.a _movstr_i4.o && "$TC/bin/$T-ar" d libgcc.a _movmem_i4.o); mv "$D/libgcc.a" "$G/libgcc.a"
+export QNX_HOST=$H QNX_TARGET=$OUT/momentics/target
+python3 -B - "$CPL" "$OUT" <<'PY'
+import importlib.util, os, struct, sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+cpl, out = Path(sys.argv[1]), Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location('build', cpl / 'tools/build.py')
+b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
+
+
+def compile_all(t, srcs, obj, flags, deps=()):
+    """build.py's, in parallel and always from scratch; reports every file that fails."""
+    obj.mkdir(parents=True, exist_ok=True)
+    objs = [obj / (f.parent.name + '_' + f.stem + '.o') for f in srcs]
+    def one(a):
+        try:
+            t.run('ntosh-gcc-3.3.5', flags + ['-c', b.rel(a[0]), '-o', a[1]])
+        except SystemExit as e:
+            return str(e)
+    with ThreadPoolExecutor(int(os.environ.get('JOBS', 6))) as p:
+        bad = [e for e in p.map(one, zip(srcs, objs)) if e]
+    if bad:
+        raise SystemExit('\n'.join(bad))
+    return objs
+
+
+def check_pages(f):
+    """The CIC maps 4 KiB pages: every PT_LOAD must be aligned to them and none may share a page with the one before."""
+    d = f.read_bytes()
+    off, n = struct.unpack_from('<I', d, 28)[0], struct.unpack_from('<H', d, 44)[0]
+    end = 0
+    for t, o, v, _, fs, ms, _, al in (struct.unpack_from('<8I', d, off + 32 * i) for i in range(n)):
+        if t != 1:
+            continue
+        if al != 0x1000 or (o - v) % 0x1000 or v < end:
+            raise SystemExit(f'{f.name}: segment at 0x{v:x} (file 0x{o:x}, align 0x{al:x}) cannot be mapped on the CIC')
+        end = (v + ms + 0xfff) & ~0xfff
+
+
+b.compile_all = compile_all
+t = b.Tool()
+for f in (b.build_libcicplay(t, out, b.AA / 'third_party/mbedtls'), b.build_plugin(t, out), b.build_auxsrc(t, out),
+          b.build_cicaalive(t, out), b.build_dspload(t, out)):
+    check_pages(f)
+    print(f'{f.stat().st_size:9d}  {f}')
+PY
