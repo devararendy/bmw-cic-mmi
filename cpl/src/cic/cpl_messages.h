@@ -18,6 +18,7 @@
 #define CPL_MSG_BTN_DISCONNECT "Disconnect"
 #define CPL_MSG_BTN_AUTO "Auto-open"
 #define CPL_MSG_BTN_LOGS "Logging"
+#define CPL_MSG_BTN_ANDROID "Android"
 
 /* ---- Connect ---- */
 #define CPL_MSG_UNSUPPORTED_VERSION "Unsupported Version" /* no profile */
@@ -143,6 +144,22 @@
 #define CPL_MSG_WL_HAS_ADDRESS "Looking for CarPlay..."
 #define CPL_MSG_WL_NOT_STARTED "CarPlay did not start"
 #define CPL_MSG_WL_ASKING "Starting CarPlay on iPhone..."
+
+/* ---- Android screen ---- */
+#define CPL_MSG_AND_CONNECT_PHONE "Turn on USB debugging"
+#define CPL_MSG_AND_KEY "Preparing for first use..."
+#define CPL_MSG_AND_FOUND "Android phone found..."
+#define CPL_MSG_AND_ALLOW "Tap Allow on the phone"
+#define CPL_MSG_AND_STARTING "Starting the Android screen..."
+#define CPL_MSG_AND_RUNNING "Android screen running"
+#define CPL_MSG_AND_BUSY "Press Disconnect first"
+#define CPL_MSG_AND_NO_PHONE "No phone with USB debugging"
+#define CPL_MSG_AND_USB_ERROR "Android USB connection failed"
+#define CPL_MSG_AND_NOT_ALLOWED "Not allowed on the phone"
+#define CPL_MSG_AND_NO_SERVER "Android file missing, reinstall"
+#define CPL_MSG_AND_SERVER "Android screen did not start"
+#define CPL_MSG_AND_FORMAT "Phone video not supported"
+#define CPL_MSG_AND_LOST "Android connection lost"
 
 /* ---- Why a session ended (shown when it ends) ---- */
 #define CPL_MSG_RESULT_IAP2_ENDED "iPhone disconnected"

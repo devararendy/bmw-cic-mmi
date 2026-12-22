@@ -97,6 +97,7 @@ typedef char hmi_pointer_must_be_32_bits[sizeof(void*) == 4 ? 1 : -1];
 
 extern "C" {
 int cicplay_start(void);
+int cicplay_android_start(void);
 int cicplay_busy(void);
 int cicplay_video_ready(void);
 const char* cicplay_status(void);
@@ -297,6 +298,9 @@ typedef const char* (*fn_str)(void);
 typedef int (*fn_input)(int, int, int);
 typedef int (*fn_location)(const struct cpl_location*);
 static fn_int g_cp_start = 0, g_cp_busy = 0, g_cp_video = 0;
+static fn_int g_cp_and_start = 0;        /* optional: no Android screen without it */
+/* The running (or last) session is an Android phone's, not CarPlay's: set in do_connect. HMI thread. */
+static volatile int g_and_session = 0;
 static fn_str g_cp_status = 0, g_cp_result = 0;
 static fn_input g_cp_input = 0;
 static fn_location g_cp_location = 0;
@@ -382,6 +386,7 @@ static int load_lib(void* app) {
             if (!h) { clog("install: dlopen " CPL_LIB " failed"); ui(app, MODEL_STATUS, CPL_MSG_LIB_LOAD_FAILED); }
             else {
                 fn_int start = (fn_int)dlsym(h, "cicplay_start");
+                g_cp_and_start = (fn_int)dlsym(h, "cicplay_android_start");
                 g_cp_busy = (fn_int)dlsym(h, "cicplay_busy");
                 g_cp_video = (fn_int)dlsym(h, "cicplay_video_ready");
                 g_cp_status = (fn_str)dlsym(h, "cicplay_status");
@@ -454,6 +459,7 @@ static int load_lib(void* app) {
 #else
 static void hmi_bind_cicplay() {
     g_cp_start = &cicplay_start;
+    g_cp_and_start = &cicplay_android_start;
     g_cp_busy = &cicplay_busy;
     g_cp_video = &cicplay_video_ready;
     g_cp_status = &cicplay_status;
@@ -2273,7 +2279,7 @@ static void display_begin(NativeBackend& b, long now) {
     if (g_v.st != V_ON) return;
     g_iba.audio_later = 1; clog("display start while 0x31 is in use: picture first, audio 0x80 after it");
 }
-static int do_connect(void* app, int automatic);
+static int do_connect(void* app, int automatic, int android = 0);
 static void close_shown(void* app);
 static void src_app_job();
 static void src_back_job();
@@ -2790,7 +2796,7 @@ static void* cp_poll_thread(void*) {
     char st[96];
     int live_req = 0, dsp_ok = 0, hidden_req = 0, aux_wait_said = 0, prep_posted = 0;
     long pic_ms = 0;
-    clog("=== CarPlay session ===");
+    clog(g_and_session ? "=== Android session ===" : "=== CarPlay session ===");
     g_aux = 0;
     aux_start();                                 /* first: it runs while the DSP link, the probe and the phone do */
     int ahead = prep_take();
@@ -2852,7 +2858,7 @@ static void* cp_poll_thread(void*) {
     status_show(app, rs[0] ? rs : snap(g_cp_status(), st, sizeof st));
     g_ao_last_end = mono_ms();
     g_ao_need_unplug = 1;
-    if (g_cp_usb_hung && g_cp_usb_hung()) {
+    if (!g_and_session && g_cp_usb_hung && g_cp_usb_hung()) {   /* the flag is an older CarPlay session's otherwise */
         clog_val("USB hung in this session; reconnects so far", g_usb_agains);
         if (g_session_shown && !g_bye && g_usb_agains < CPL_USB_AGAIN_MAX) { g_usb_again_ms = g_ao_last_end; g_usb_again = 1; }
     }
@@ -2861,7 +2867,7 @@ static void* cp_poll_thread(void*) {
 }
 /* Connect, on the HMI thread: from the button, or from auto-open through the
  * executor. Returns 1 if a session was started. */
-static int do_connect(void* app, int automatic) {
+static int do_connect(void* app, int automatic, int android) {
     if (!app) return 0;
     if (!g_iba_marshal_ok && pthread_self() == g_hmi_tid) iba_capture_pu();
     if (g_iba_no_profile) {
@@ -2901,13 +2907,19 @@ static int do_connect(void* app, int automatic) {
     if (!load_lib(app)) { if (automatic) ao_cancel("auto-open: libcicplay not loaded"); return 0; }
     if (g_logs) mkdir(CPL_LOGDIR, 0755);
     clog_val("connect: native route exports found", rgb_lib());
-    int rc = ahead ? 0 : g_cp_start();
+    if (android && (ahead || !g_cp_and_start)) {   /* a CarPlay session was started ahead of Connect meanwhile */
+        ui(app, MODEL_STATUS, ahead ? CPL_MSG_AND_BUSY : CPL_MSG_LIB_INCOMPATIBLE);
+        if (ahead && g_cp_input) g_cp_input(CICPLAY_IN_BYEBYE, 0, 0);   /* claimed above: nobody else would end it */
+        return 0;
+    }
+    int rc = ahead ? 0 : android ? g_cp_and_start() : g_cp_start();
     if (ahead) clog("connect: takes over the session started ahead of Connect");
     if (rc != 0) {
         ui(app, MODEL_STATUS, rc == 1 ? CPL_MSG_ALREADY_RUNNING : CPL_MSG_START_ERROR);
         if (automatic) ao_cancel("auto-open: cicplay_start refused");
         return 0;
     }
+    g_and_session = android;   /* before keys_install: the buttons differ */
     keys_install();
     g_tilt_key = 0;   /* a new receiver: nothing is held there */
     tui_keys_release("new connect");
@@ -2921,8 +2933,8 @@ static int do_connect(void* app, int automatic) {
         if (automatic) ao_cancel("auto-open: no poll thread");
         return 0;
     }
-    ui(app, MODEL_STATUS, automatic ? CPL_MSG_CONNECT_AUTO : CPL_MSG_CONNECT_USB);
-    clog(automatic ? "auto-open: Connect" : "Connect pressed");
+    ui(app, MODEL_STATUS, android ? CPL_MSG_AND_CONNECT_PHONE : automatic ? CPL_MSG_CONNECT_AUTO : CPL_MSG_CONNECT_USB);
+    clog(android ? "Android pressed" : automatic ? "auto-open: Connect" : "Connect pressed");
     return 1;
 }
 /* The settings line, short because the page cuts it off: "Auto:on Log:on" = auto-open, logging. Every setting is always shown
@@ -3263,6 +3275,14 @@ static void btn_cfg_on_err(void*, unsigned line_no, int err, const char* key, co
 static void buttons_load() {
     cpl_buttons_defaults(&g_btn_cfg);
     g_btn_cfg_init = 1;
+    if (g_and_session) {
+        /* What asks an iPhone for Maps, Now Playing, a call or Siri means nothing here: those buttons stay the CIC's.
+           MENU is the phone's home, OPTION leaves to the CIC. buttons.txt is CarPlay's. */
+        static const unsigned char kStock[] = {CPL_BTN_MEDIA, CPL_BTN_TEL, CPL_BTN_NAV, CPL_BTN_MFL_VOICE, CPL_BTN_MFL_TEL};
+        for (unsigned i = 0; i < sizeof kStock; ++i) g_btn_cfg.action[kStock[i]] = CPL_ACT_STOCK;
+        clog("buttons: Android");
+        return;
+    }
     int fd = open(CPL_BUTTONS_TXT, 0 /* O_RDONLY */, 0);
     if (fd < 0) {
         if (g_logs) clog("buttons: defaults (no " CPL_BUTTONS_TXT ")");
@@ -4943,8 +4963,17 @@ static void hmi_ao_loop(volatile int* quit_flag) {
     if (watching && g_cp_watch_stop) g_cp_watch_stop();
 }
 
+/* One session at a time, CarPlay or Android: the other button says to end it first. One still ending counts too. */
+static int other_session(void* app, int android) {
+    int running = g_cp_polling || (g_cp_busy && g_cp_busy());
+    if (!running || g_and_session == android) return 0;
+    ui(app, MODEL_STATUS, CPL_MSG_AND_BUSY);
+    clog(android ? "Android pressed while CarPlay runs" : "Connect pressed while Android runs");
+    return 1;
+}
 static void hmi_on_connect(void* app) {
     status_line(app);
+    if (other_session(app, 0)) return;
     do_connect(app, 0);
 }
 static void hmi_on_disconnect(void* app) {
@@ -5095,4 +5124,13 @@ extern "C" void cicplay_hmi_lang(int cic_lang) {
 extern "C" void cicplay_hmi_status(void* app, const char* en) {
     if (app) ui(app, MODEL_STATUS, en);
     else status_remember(en);
+}
+
+/* The Android button (cicplay.c's android_worker). As Connect otherwise: pressed again, it brings the picture back;
+ * Disconnect ends it. */
+extern "C" void cicplay_hmi_android(void* app) {
+    status_line(app);
+    if (other_session(app, 1)) return;
+    if (!g_cp_polling && !file_exists(CPL_SCRCPY_SERVER)) { ui(app, MODEL_STATUS, CPL_MSG_AND_NO_SERVER); return; }
+    do_connect(app, 0, 1);
 }

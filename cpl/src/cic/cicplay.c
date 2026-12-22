@@ -70,9 +70,11 @@
 #include "net/cp_net.h"
 #include "audio.h"
 #include "audio_dra300.h"
+#include "android_mirror.h"
 #include "usb_iphone.h"
 #include "video.h"
 #include "rgb_mailbox.h"
+#include "usb_adb_qnx.h"
 #include "usb_qnx.h"
 #include "usb_rtl8821cu_qnx.h"
 #include "voice_qnx.h"
@@ -148,6 +150,7 @@ struct session {
     /* The screen mirroring sound (AAC-ELD): open while the phone has it set up; its output only while the route is
      * ours, as the CarPlay media slots (under g_audio_lock). */
     int mirror_audio_open, mirror_audio_rate, mirror_audio_channels;
+    enum audio_codec mirror_audio_codec;
     struct audio_stream *mirror_audio;
 };
 
@@ -176,6 +179,8 @@ static pthread_mutex_t g_video_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_route_req = 0;       /* plugin: 1 = the CIC's video route is ours */
 static int g_route_on = 0;                 /* worker: what was last applied */
+static struct amirror *g_android = NULL;   /* under g_lock: an Android session (android_worker) takes the inputs */
+static int g_android_session = 0;          /* worker: that kind of session, no iPhone and no microphone */
 void cicplay_l1_release(const char *why);  /* rgb_route.c: L1 handed back, the camera bound back (idempotent) */
 static volatile int g_want_key_frame = 0;  /* an IDR is needed: the decoder has no references (KEY_FRAME_NEED) */
 static volatile int g_want_catch_up = 0;   /* an IDR would let the DSP drop what it is behind on (KEY_FRAME_CATCH_UP) */
@@ -298,12 +303,13 @@ static void media_open_stream(struct session *s, int i)
 }
 
 #define MIRROR_AUDIO_LABEL "mirroring sound"
+#define MIRROR_CT_AAC_LC 4 /* AirPlay's numbers: 4 AAC-LC (only from an Android phone here), 8 AAC-ELD */
 
 static void media_open_mirror_audio(struct session *s)
 {
     audio_stream_close(s->mirror_audio);
     s->mirror_audio = s->mirror_audio_open && s->audio
-                          ? audio_stream_open(s->audio, MIRROR_AUDIO_LABEL, AUDIO_AAC_ELD, s->mirror_audio_rate,
+                          ? audio_stream_open(s->audio, MIRROR_AUDIO_LABEL, s->mirror_audio_codec, s->mirror_audio_rate,
                                               s->mirror_audio_channels)
                           : NULL;
 }
@@ -337,7 +343,7 @@ static void media_apply(struct session *s)
     /* FACBMIC is opened at the first picture and kept open until the session
      * ends (voice_stop), route or not: a call or Siri with the picture hidden
      * still needs it, and BMW's speech service must not get it first. */
-    if (want)
+    if (want && !g_android_session)
         voice_capture_want(1);
     if (want) {
         LOGI(TAG, "video route ours: DSP output on");
@@ -615,6 +621,8 @@ static void mirror_replay(struct session *s)
         LOGD(TAG, "mirroring: %d frames, %lu KB given again", n, (unsigned long)(off / 1024));
 }
 
+#define ANDROID_IDR_MS 1500
+
 /* Worker: serves a key frame ask once the route is ours, at most every 500 ms (since: ms since the last one served).
  * CarPlay: either reason sends the phone forceKeyFrame. Screen mirroring: no IDR can be asked of the sender. An ask
  * for lost references gives the kept frames since its last IDR again (mirror_replay); a catch-up ask (the DSP is
@@ -634,6 +642,13 @@ static int key_frame_serve(struct session *s, struct airplay_server *airplay, lo
             else
                 LOGD(TAG, "mirroring: the DSP is behind: nothing given again (%lu catch-up asks)",
                      g_mirror_cu_skipped);
+        }
+        if (g_android_session) {           /* this sender can be asked, but it starts its encoder again for it */
+            if (!g_want_key_frame || since < ANDROID_IDR_MS || amirror_key_frame(g_android) != 0)
+                return 0;
+            g_want_key_frame = 0;
+            LOGD(TAG, "android: key frame requested");
+            return 1;
         }
         if (!g_want_key_frame || since < 500)
             return 0;
@@ -716,7 +731,8 @@ static void on_mirror_frame(void *user, const uint8_t *data, size_t len)
 {
     struct session *s = user;
     pthread_mutex_lock(&g_video_lock);
-    gop_add(data, len);
+    if (!g_android_session)
+        gop_add(data, len);
     if (s->video)
         video_frame_length4(s->video, data, len);
     pthread_mutex_unlock(&g_video_lock);
@@ -731,13 +747,14 @@ static int on_mirror_wanted(void *user)
     return 1;
 }
 
-/* The mirroring sound (ap_mirror.c, AAC-ELD): to the media output as one more stream, labelled MIRROR_AUDIO_LABEL
+/* The mirroring sound (ap_mirror.c, AAC-ELD; android_mirror.c, AAC-LC): to the media output as one more stream, labelled MIRROR_AUDIO_LABEL
  * (the lowest rank: it takes the output when nobody else has it, e.g. after iOS tore down CarPlay's media 102). */
 static void on_mirror_audio_open(void *user, int ct, int sample_rate, int channels, int spf)
 {
     struct session *s = user;
     pthread_mutex_lock(&g_audio_lock);
     s->mirror_audio_open = 1;
+    s->mirror_audio_codec = ct == MIRROR_CT_AAC_LC ? AUDIO_AAC_LC : AUDIO_AAC_ELD;
     s->mirror_audio_rate = sample_rate;
     s->mirror_audio_channels = channels;
     media_open_mirror_audio(s);
@@ -1342,12 +1359,71 @@ static const char *request_ui_url(int target)
     return NULL;
 }
 
+/* The controller on an Android phone. Pushing it sideways moves a cursor; while that is shown, pressing clicks and
+ * turning scrolls. Without it turning goes from one item to the next (TAB, SHIFT+TAB: every app has that order) and
+ * pressing is OK. A phone that cannot have the cursor gets arrow keys. */
+static void android_input(struct amirror *m, const struct input_event *e)
+{
+    enum { KEY_HOME = 3, KEY_BACK = 4, KEY_UP = 19, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_CENTER, KEY_TAB = 61,
+           KEY_PLAY_PAUSE = 85, KEY_NEXT = 87, KEY_PREVIOUS = 88, KEY_PLAY = 126, KEY_PAUSE = 127 };
+    static int held;              /* the arrow key that is down, 0 none. The input thread's. */
+    static int clicked;           /* the press went to the cursor: so does its release */
+    int code = 0, rc = 0, i, n;
+    if (e->kind == CICPLAY_IN_KNOB) {
+        n = e->a < 0 ? -e->a : e->a;
+        for (i = 0; i < n && i < 10 && rc == 0; i++) {
+            if (amirror_scroll(m, e->a < 0 ? -1 : 1) == 0)
+                continue;
+            rc = amirror_key(m, KEY_TAB, 1, e->a < 0);
+            if (rc == 0)
+                rc = amirror_key(m, KEY_TAB, 0, e->a < 0);
+        }
+    } else if (e->kind == CICPLAY_IN_TILT) {
+        code = e->b < 0 ? KEY_UP : e->b > 0 ? KEY_DOWN : e->a < 0 ? KEY_LEFT : e->a > 0 ? KEY_RIGHT : 0;
+        if (held && held != code)
+            (void)amirror_key(m, held, 0, 0);
+        if (amirror_tilt(m, e->a, e->b) == 0)
+            code = 0;
+        if (code && held != code)
+            rc = amirror_key(m, code, 1, 0);
+        held = rc == 0 ? code : 0;
+    } else if (e->kind == CICPLAY_IN_BUTTON) {
+        switch (e->a) {
+        case AIRPLAY_BUTTON_SELECT: code = KEY_CENTER; break;
+        case AIRPLAY_BUTTON_HOME: code = KEY_HOME; break;
+        case AIRPLAY_BUTTON_BACK: code = KEY_BACK; break;
+        case AIRPLAY_BUTTON_PLAY: code = KEY_PLAY; break;
+        case AIRPLAY_BUTTON_PAUSE: code = KEY_PAUSE; break;
+        case AIRPLAY_BUTTON_PLAY_PAUSE: code = KEY_PLAY_PAUSE; break;
+        case AIRPLAY_BUTTON_NEXT: code = KEY_NEXT; break;
+        case AIRPLAY_BUTTON_PREVIOUS: code = KEY_PREVIOUS; break;
+        default: return;
+        }
+        if (e->a == AIRPLAY_BUTTON_SELECT && (e->b || clicked)) {
+            int was = clicked;
+            clicked = 0;
+            rc = amirror_click(m, e->b != 0);
+            if (e->b)
+                clicked = rc == 0;
+            if (rc == 0 || (!e->b && was))
+                goto done;
+        }
+        rc = amirror_key(m, code, e->b != 0, 0);
+    } else {
+        return;
+    }
+done:
+    LOGD(TAG, "android input kind %d a=%d b=%d -> rc %d", e->kind, e->a, e->b, rc);
+}
+
 static void input_send(const struct input_event *e)
 {
     pthread_mutex_lock(&g_lock);
     if (e->kind == CICPLAY_IN_LOCATION) {
         if (g_iap2 && g_location_wanted)
             send_location(&e->loc);
+    } else if (g_android) {
+        android_input(g_android, e);
     } else if (g_airplay) {
         static unsigned logged;   /* log the first several inputs and any error for diagnosis */
         int rc = 0;
@@ -1489,20 +1565,11 @@ static void cpu_log(const struct cpu_mark *a, const struct cpu_mark *b)
 /* ---------------- worker ---------------- */
 int cicplay_stopping(void);
 static void on_usb_restart(int up);
-static void *worker(void *arg)
+
+/* What every session's worker does first: signals, the log, its priority. */
+static void worker_setup(void)
 {
-    struct session s;
-    struct usb_iphone usb;
-    struct cp_mfi *mfi = NULL;
-    struct cp_rtl_qnx *rtl_qnx = NULL;
-    struct cp_wireless *wireless_ctx = NULL;
-    struct iap2_client *iap2 = NULL;
-    int usb_open = 0, input_running = 0, wireless = 0;
-    pthread_t input_tid;
     sigset_t set;
-    (void)arg;
-    memset(&s, 0, sizeof(s));
-    memset(&usb, 0, sizeof(usb));
 
     /* HmiMain's signal dispositions are not ours to change, so block SIGPIPE
      * here instead: every thread started below inherits the mask, and a write
@@ -1514,12 +1581,6 @@ static void *worker(void *arg)
 
     log_setup();
     LOGI(TAG, "=== libcicplay " CPL_VERSION " ===");
-    g_start_sent_ms = 0;
-    g_phone_came = 0;
-    pthread_mutex_lock(&g_lock);
-    g_location_wanted = 0;
-    g_loc_logged_flags = ~0u;
-    pthread_mutex_unlock(&g_lock);
     pthread_once(&g_wake_once, wake_init);
     {
         struct sched_param sp;
@@ -1539,6 +1600,158 @@ static void *worker(void *arg)
         LOGI(TAG, "worker priority %d (policy %d), inherited by the receive threads", sp.sched_priority,
              policy);
     }
+}
+
+/* ---------------- Android session ---------------- */
+/* The phone's picture takes the screen mirroring stream's way to the DSP and its sound the mirroring sound's way to
+ * the DRA300, which decodes AAC-LC itself. No MFi, no AirPlay, no microphone; the picture's route, L1 and the camera
+ * guard are the plugin's, as for CarPlay. */
+
+static void on_android_step(void *user, enum amirror_step step)
+{
+    (void)user;
+    status(step == AMIRROR_WAIT_PHONE   ? CPL_MSG_AND_CONNECT_PHONE
+           : step == AMIRROR_KEY        ? CPL_MSG_AND_KEY
+           : step == AMIRROR_CONNECTING ? CPL_MSG_AND_FOUND
+           : step == AMIRROR_ALLOW      ? CPL_MSG_AND_ALLOW
+           : step == AMIRROR_STARTING   ? CPL_MSG_AND_STARTING
+                                        : CPL_MSG_AND_RUNNING);
+}
+
+static void on_android_frame(void *user, const uint8_t *data, size_t len)
+{
+    (void)on_mirror_wanted(user);    /* this thread's scheduling, as the mirroring stream's */
+    on_mirror_frame(user, data, len);
+}
+
+static void on_android_audio_open(void *user, int rate, int channels)
+{
+    on_mirror_audio_open(user, MIRROR_CT_AAC_LC, rate, channels, 1024);
+}
+
+static void on_android_audio(void *user, const uint8_t *au, size_t len)
+{
+    on_mirror_audio_packet(user, au, len, 0);
+}
+
+static const char *android_end_text(enum amirror_end e)
+{
+    switch (e) {
+    case AMIRROR_END_NO_PHONE: return CPL_MSG_AND_NO_PHONE;
+    case AMIRROR_END_USB: return CPL_MSG_AND_USB_ERROR;
+    case AMIRROR_END_NOT_ALLOWED: return CPL_MSG_AND_NOT_ALLOWED;
+    case AMIRROR_END_NO_SERVER: return CPL_MSG_AND_NO_SERVER;
+    case AMIRROR_END_SERVER: return CPL_MSG_AND_SERVER;
+    case AMIRROR_END_FORMAT: return CPL_MSG_AND_FORMAT;
+    default: return CPL_MSG_AND_LOST;
+    }
+}
+
+static void *android_worker(void *arg)
+{
+    struct session s;
+    struct amirror_cfg ac;
+    struct amirror *m = NULL;
+    pthread_t input_tid;
+    long long last_idr = 0;
+    int input_running = 0;
+    (void)arg;
+    memset(&s, 0, sizeof(s));
+    memset(&ac, 0, sizeof(ac));
+    worker_setup();
+    g_route_on = 0;
+    g_android_session = 1;
+
+    video_dsp_set_key_frame_request(on_key_frame_request, NULL);
+    if (cpr_prepare() != 0) {
+        LOGE(TAG, "rgb.prepare.failed: no mailbox or BAR2 (above): no picture is possible");
+        snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_NO_DSP_ROUTE);
+        goto out;
+    }
+    g_rgb_offered = 1;
+    cpr_set_stream_on(1);
+    g_want_key_frame = 0;
+    g_want_catch_up = 0;
+    on_mirror_stream(&s, 1);
+
+    mkdir(CPL_STATE_DIR, 0700);
+    amirror_opts_read(CPL_ANDROID_TXT, &ac.opts);
+    ac.server_file = CPL_SCRCPY_SERVER;
+    ac.key_file = CPL_ADB_KEY;
+    ac.open = cp_adb_qnx_open;
+    ac.cancelled = cicplay_stopping;
+    ac.step = on_android_step;
+    ac.config = on_mirror_config;
+    ac.frame = on_android_frame;
+    ac.audio_open = on_android_audio_open;
+    ac.audio = on_android_audio;
+    ac.user = &s;
+    m = amirror_start(&ac);
+    if (!m) {
+        snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_THREAD_ERROR);
+        goto out;
+    }
+    pthread_mutex_lock(&g_lock);
+    g_android = m;
+    pthread_mutex_unlock(&g_lock);
+    input_running = input_start(&input_tid) == 0;
+    while (!g_stop) {
+        enum amirror_end e;
+        worker_wait(200);
+        media_apply(&s);
+        if (key_frame_serve(&s, NULL, (long)(mono_ms() - last_idr)))
+            last_idr = mono_ms();
+        e = amirror_ended(m);
+        if (e != AMIRROR_GOING && !g_stop) {
+            snprintf(g_result, sizeof(g_result), "%s", android_end_text(e));
+            break;
+        }
+    }
+    if (input_running)
+        input_stop(input_tid);
+    pthread_mutex_lock(&g_lock);
+    g_android = NULL;
+    pthread_mutex_unlock(&g_lock);
+    amirror_stop(m);                /* no callback after it */
+out:
+    video_dsp_set_key_frame_request(NULL, NULL);
+    cpr_set_stream_on(0);
+    g_rgb_offered = 0;
+    on_mirror_audio_close(&s);
+    media_close(&s);
+    g_route_on = 0;
+    mirror_stop();                  /* g_mirror_live and g_mirror_ready 0 */
+    g_android_session = 0;
+    if (!g_result[0])
+        snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_STOPPED);
+    LOGI(TAG, "RESULT %s", g_result);
+    status(CPL_MSG_SESSION_ENDED);
+    g_busy = 0;
+    return NULL;
+}
+
+/* ---------------- CarPlay session ---------------- */
+static void *worker(void *arg)
+{
+    struct session s;
+    struct usb_iphone usb;
+    struct cp_mfi *mfi = NULL;
+    struct cp_rtl_qnx *rtl_qnx = NULL;
+    struct cp_wireless *wireless_ctx = NULL;
+    struct iap2_client *iap2 = NULL;
+    int usb_open = 0, input_running = 0, wireless = 0;
+    pthread_t input_tid;
+    (void)arg;
+    memset(&s, 0, sizeof(s));
+    memset(&usb, 0, sizeof(usb));
+
+    worker_setup();
+    g_start_sent_ms = 0;
+    g_phone_came = 0;
+    pthread_mutex_lock(&g_lock);
+    g_location_wanted = 0;
+    g_loc_logged_flags = ~0u;
+    pthread_mutex_unlock(&g_lock);
     LOGI(TAG, "TCP ACK: once at the end of each USB transfer");
 
     if (!(mfi = cp_mfi_local_load(CPL_MFI_DIR))) {
@@ -1994,7 +2207,7 @@ out:
 }
 
 /* ---------------- exported API (CPPlugin, dlsym) ---------------- */
-int cicplay_start(void)
+static int session_start(void *(*main_fn)(void *))
 {
     pthread_attr_t a;
     pthread_t t;
@@ -2012,13 +2225,19 @@ int cicplay_start(void)
     pthread_attr_init(&a);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&a, 512 * 1024);
-    if (pthread_create(&t, &a, worker, NULL) != 0) {
+    if (pthread_create(&t, &a, main_fn, NULL) != 0) {
         g_busy = 0;
         snprintf(g_status, sizeof(g_status), "error creating thread");
         return -1;
     }
     return 0;
 }
+
+int cicplay_start(void) { return session_start(worker); }
+
+/* An Android phone's screen instead of CarPlay: the same session for CPPlugin (busy, status, video ready, route,
+ * input, stop), one of the two at a time. Returns as cicplay_start. */
+int cicplay_android_start(void) { return session_start(android_worker); }
 
 int cicplay_busy(void) { return g_busy; }
 

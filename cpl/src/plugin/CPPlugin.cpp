@@ -108,10 +108,11 @@ namespace {
 enum {
     ACTION_BACK_MAIN = 303,
     ACTION_CONNECT = 381, ACTION_DISCONNECT = 387, ACTION_LOGS = 304,
-    ACTION_AUTO = 389,
+    ACTION_AUTO = 389, ACTION_ANDROID = 391,
     MODEL_STATUS = 382,
     MODEL_SCREEN = 386,
     MODEL_BTN_FIRST = 440,   /* 440..443: button labels, in CPL_W_BTN_* order */
+    MODEL_BTN_ANDROID = 445,
     PAGE_MAIN = 20, PAGE_MAIN_FIRST = 21,
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
@@ -238,10 +239,10 @@ static void sh_ui(void* a, unsigned m, const char* v) {
 static volatile int sh_lang = CPL_LANG_EN;   /* column, from the CIC's mmi.language */
 static int sh_cic_lang = 0;                  /* the mmi.language number, 0 until one is read */
 static void sh_buttons(void* a) {
-    for (int i = 0; i < 4; ++i) {   /* CPL_W_BTN_CONNECT.. in model order */
+    for (int i = 0; i < 5; ++i) {   /* CPL_W_BTN_CONNECT.. */
         char b[64];
         b[cpl_word_put(b, 0, sizeof b, CPL_W_BTN_CONNECT + i, sh_lang)] = 0;
-        sh_ui(a, MODEL_BTN_FIRST + i, b);
+        sh_ui(a, i == CPL_W_BTN_ANDROID ? MODEL_BTN_ANDROID : MODEL_BTN_FIRST + i, b);
     }
 }
 static void sh_trigger_event(void* a, unsigned e) {
@@ -284,7 +285,9 @@ static void sh_location_activate(void* app) {
 static const cpl_hmi_ops* sh_hmi = 0;
 typedef void (*HmiLangFn)(int);
 typedef void (*HmiStatusFn)(void*, const char*);
+typedef void (*HmiAndroidFn)(void*);
 static HmiLangFn sh_hmi_lang = 0;       /* libcicplay's cicplay_hmi_lang (optional export) */
+static HmiAndroidFn sh_hmi_android = 0; /* libcicplay's cicplay_hmi_android (optional export) */
 static HmiStatusFn sh_hmi_status = 0;   /* libcicplay's cicplay_hmi_status (optional export) */
 static const char* sh_own_status = 0;   /* the shim's last own status text (English) while libcicplay is not loaded */
 /* A status text of the shim's own. With libcicplay loaded it goes through it: translated there (the shim has no room
@@ -331,7 +334,7 @@ static int load_hmi(void* app) {
 #ifdef CPL_HMI_HOST_TEST
         const cpl_hmi_ops* ops = cicplay_hmi_bind(&host);
         if (ops && ops->version == CPL_HMI_API_VERSION) {
-            sh_hmi = ops; ok = 1; sh_hmi_lang = &cicplay_hmi_lang; sh_hmi_status = &cicplay_hmi_status;
+            sh_hmi = ops; ok = 1; sh_hmi_lang = &cicplay_hmi_lang; sh_hmi_status = &cicplay_hmi_status; sh_hmi_android = &cicplay_hmi_android;
         }
 #else
         if (!sh_file_exists(CPL_LIB)) { sh_clog("install: " CPL_LIB " missing"); sh_status(app, CPL_MSG_LIB_MISSING); }
@@ -345,6 +348,7 @@ static int load_hmi(void* app) {
                     sh_hmi = ops; ok = 1;
                     sh_hmi_lang = (HmiLangFn)dlsym(h, "cicplay_hmi_lang");
                     sh_hmi_status = (HmiStatusFn)dlsym(h, "cicplay_hmi_status");
+                    sh_hmi_android = (HmiAndroidFn)dlsym(h, "cicplay_hmi_android");
                 }
                 else { sh_clog("install: libcicplay's cicplay_hmi_bind missing or another API version"); sh_status(app, CPL_MSG_LIB_INCOMPATIBLE); }
             }
@@ -579,6 +583,13 @@ static bool onConnect(void* obj, const bmw::Parcel&) {
 }
 static bool onDisconnect(void* obj, const bmw::Parcel&) {
     if (sh_hmi) sh_hmi->on_disconnect(obj);
+    return true;
+}
+static bool onAndroid(void* obj, const bmw::Parcel&) {
+    sh_language_request(obj);
+    if (!load_hmi(obj)) sh_status_line_pre(obj);
+    else if (sh_hmi_android) sh_hmi_android(obj);
+    else sh_status(obj, CPL_MSG_LIB_INCOMPATIBLE);   /* an older libcicplay */
     return true;
 }
 static bool onAuto(void* obj, const bmw::Parcel&) {
@@ -873,6 +884,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
     sh_add(app, ACTION_AUTO, &onAuto);
     sh_add(app, ACTION_LOGS, &onLogs);
+    sh_add(app, ACTION_ANDROID, &onAndroid);
     key_handlers(app);
     ptt_stock_capture(dlopen(0, 2));
     location_init(app);

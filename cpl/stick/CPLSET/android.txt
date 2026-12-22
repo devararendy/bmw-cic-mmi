@@ -1,0 +1,18 @@
+# The Android button: an Android phone's screen and sound over USB (USB debugging has to be on).
+# One setting a line. Without this file, or for a line that is missing, the values below are used.
+
+# car: a display of its own for the car, 1280x480; phone: the phone's own screen as it is
+display=car
+# size of text and icons on the car's display (100..400, larger number = larger)
+dpi=200
+# pictures a second (5..25) and kbit/s (300..4000): more than about 3000 is late on the CIC
+fps=24
+kbps=2000
+# 1: the phone's sound plays in the car, 0: it stays on the phone
+audio=1
+# 1: pushing the controller sideways moves a cursor, pressing clicks, turning scrolls (Android 15 or later); 0: arrow keys
+cursor=1
+# 1: the phone's own screen goes dark after 5 s, the phone stays unlocked (display=car only); 0: it is left alone
+phone_screen_off=1
+# an app to open at the start, by its package name, e.g. app=com.google.android.apps.maps
+app=
