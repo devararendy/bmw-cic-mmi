@@ -307,6 +307,26 @@ static int page_back() {
     alog("empty AA page -> plugin page"); auto_request(0);
     return 1;
 }
+/* The page in front again within the 1.5 s after the plugin page was opened is held back above. Car 2026-12-23: a quick
+ * second BACK (or the release of the one that left the empty page) did that, and the page stayed, black, until the next
+ * key. So it is looked at again: still in front 0.4 s later -> the plugin page after all. At most 4 times in a row
+ * (each less than 3 s after the last one), should HmiMain itself insist on the page. */
+static long g_page_late_ms = 0, g_page_late_last = 0;
+static int g_page_late_n = 0;
+static void page_shown(int vis) {
+    g_page_late_ms = 0;
+    if (vis == 1 && !page_back() && g_main_ms && !g_live_disp) g_page_late_ms = mono_ms();
+}
+static void page_late_tick() {
+    long now = mono_ms();
+    if (!g_page_late_ms || (unsigned long)(now - g_page_late_ms) < 400UL) return;
+    g_page_late_ms = 0;
+    if (!g_page_late_last || (unsigned long)(now - g_page_late_last) > 3000UL) g_page_late_n = 0;
+    g_page_late_last = now;
+    if (++g_page_late_n > 4) { alog("empty AA page: comes back by itself, left"); return; }
+    g_main_ms = 0;
+    page_back();
+}
 static void key_dispatch(int focus, const unsigned* values, unsigned valid) {
     if (!focus) {
         /* First key on the (empty) AA page after a focus loss: bring the picture back
@@ -345,10 +365,10 @@ static bool onFocus(void*, const KeyMap& map) { key_sample(1, &map); return fals
 enum { AA_EVENT_VISIBLE = 11, AA_PARAM_VISIBLE = 23 };
 static void visible_event(int vis) {
     if (g_logs) alog_val("AA page visible (-1 not known)", vis);
-    if (vis != 1) return;
+    if (vis != 1) { page_shown(vis); return; }
     if (g_cam_view || (g_cam_gone_ms && (unsigned long)(mono_ms() - g_cam_gone_ms) < 2000UL)) return;   /* camera guard's */
     if (g_focus_left && !g_live_disp && g_aa_polling) { g_focus_left = 0; g_live_user = 1; alog("AA page visible -> resume AA display"); }
-    else page_back();
+    else page_shown(1);
 }
 static bool onVisible(void*, const KeyMap& map) {
     int vis = -1;
@@ -888,6 +908,7 @@ static void aa_page_open(bmw::PluginApp* app) {
 /* (g_parked, g_park_drop: above cam_tick) */
 static void park_tick(bmw::PluginApp* app) {
     if (g_park_drop) { g_park_drop = 0; g_parked = 0; g_park_want = 0; unlink(AAP_PARK_FLAG); return; }
+    page_late_tick();
     if (g_main_pending) {
         if (g_live_disp) g_main_pending = 0;                       /* AA shown again meanwhile */
         else if (!g_l1_shown && !g_cam_view && g_hmi_show_tries < 0 && !g_dsp_pid) {

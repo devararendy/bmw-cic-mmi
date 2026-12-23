@@ -2,11 +2,16 @@
 
 ## 1.1.3 in devararendy/bmw-cic-mmi
 
-`libaahmi.so` only, taken from upstream's release/1.1.4 (a9d7da9, bae0790, 1ded1d1); not yet tried in a car as this build:
+`libaahmi.so` only, taken from upstream's release/1.1.4 (a9d7da9, bae0790, 1ded1d1), plus the last point; ran in a car (E84, 2026-12-23) without that one:
 
 - Black "Auto" page after Exit, OPTION or a session end: the plugin page opens instead.
 - MENU during the PDC / camera view no longer loops between the menu and Android Auto.
 - Android Auto started during the PDC / camera view: its page is opened again after it.
+- A second BACK soon after the first (within 1.5 s) left the black page there until the next key: it is looked at
+  again after 0.4 s. BACK still ends on the plugin page, tilting the iDrive to the left leaves it (`test_empty_page.py`).
+
+Known: light blocks near the bottom edge while something scrolls there (the keyboard's letters). Upstream's b40642c
+fixes it in the DSP decoder, which needs TI's C6000 compiler 7.4.24 to build; it is in release/1.1.4.
 
 ## Unreleased
 
