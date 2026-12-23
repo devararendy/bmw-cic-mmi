@@ -7,8 +7,8 @@
 # The test stick carries no name, drive side, button, frame rate or auto-open setting and no MFi identity: the CIC keeps
 # its own. (nosvs.on is the exception: install.sh always removes it when it is not on the stick.)
 # With AA_ZIP=<AAPlugin-1.1.3.zip> (github.com/josemalm32/bmw-cic-androidauto, release 1.1.3) both sticks also carry
-# Android Auto: the menu then offers Install both, and stick-recovery removes both. Its files are the release's, unchanged:
-# its DSP decoder needs TI's C6000 compiler to build. AAHU.CRT / AAHU.KEY come with that zip.
+# Android Auto: the menu then offers Install both, and stick-recovery removes both. Its files are the release's,
+# but for libaahmi.so (its HMI part) when build_gcc14.sh made one: the DSP decoder needs TI's C6000 compiler to build. AAHU.CRT / AAHU.KEY come with that zip.
 set -euo pipefail
 CPL=$(cd "$(dirname "$0")/.." && pwd); REL=$(cd "${1:?release folder}" && pwd); BIN=$(cd "${2:-$CPL/out/gcc14-android}" && pwd); OUT=${3:-$CPL/out}
 R=$OUT/stick-recovery K=$OUT/stick-test
@@ -31,6 +31,9 @@ echo "$(cat "$REL/VERSION")-${STICK_TAG:-test}" > "$K/VERSION"
 if [ -n "${AA_ZIP:-}" ]; then
   A=$(mktemp -d); trap 'rm -rf "$A"' EXIT; unzip -q "$AA_ZIP" -d "$A"
   cp -R "$A/AAP" "$A"/AAHU.* "$A"/AAPLUGIN-*.md "$A/MBEDTLS-LICENSE.txt" "$K/"
+  # libaahmi.so with this repository's fixes, over the release's; its texts are found by size and hash in texts.bin
+  if [ -f "$BIN/aa/libaahmi.so" ]; then cmp "$BIN/aa/texts.bin" "$K/AAP/texts.bin"; cp "$BIN/aa/libaahmi.so" "$K/AAP/"; fi
+  [ -z "${AA_DRIVER:-}" ] || echo "$AA_DRIVER" > "$K/driver.txt"   # right: right-hand drive (Android Auto keeps its own setting)
   # its own installer, decoded (the code is its own inverse)
   python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from encdec_sh import transform
 open(sys.argv[3], "wb").write(transform(open(sys.argv[2], "rb").read()))' "$CPL/../aa/tools" "$A/copie_scr.sh" "$K/INSTMENU/aa.sh"

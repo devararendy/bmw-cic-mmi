@@ -2638,7 +2638,8 @@ static void dsp_release() {
 /* Once per session: AuxIn's input is named DEC2 (decoder 3) by the helper auxsrc in its own process, and the DRA300's
  * decoder 3 is probed (libcicplay opens it once and closes it again). Not undone at the end of a session: nothing else is
  * thought to use 0x80, and each change is one more write into a running BMW process. A CIC restart undoes it (or
- * "auxsrc aux1" by hand). There is no other media sound path: a failed probe or a decoder 3 that fails later puts a
+ * "auxsrc aux1" by hand). The exception is a CIC with Android Auto (aux_back): its aadsp looks for AUX1 itself.
+ * There is no other media sound path: a failed probe or a decoder 3 that fails later puts a
  * note on the page and logs a stable code while the picture goes on; a failed auxsrc refuses the display start
  * (preflight), since AuxIn would play the analog socket.
  * auxsrc is started at Connect (aux_start, the poll thread's first step; an automatic start's already by ao_trigger) and
@@ -2676,7 +2677,26 @@ static void aux_poll() {
         g_aux_late = 1; aux_failed("auxsrc: did not end in 60 s (still waited for, never started twice)");
     }
 }
+/* Android Auto installed (CPL_AA_DSP_IMG): once our session and its display are over, AuxIn's input gets its own name
+ * AUX1 back. AAPlugin's "aadsp aux dec2" searches for AUX1 and knows only its own state file: with ours left at DEC2 it
+ * finds nothing and its music falls back to 0x9A + decoder 1, which the CIC's own HDD player uses. The auto-open thread
+ * calls this each second; auxsrc needs some 50 ms with its state file. aux_start waits for a run that is going on:
+ * g_aux_backing is set before g_cp_polling is looked at, and a session sets g_cp_polling before aux_start. */
+static volatile int g_aux_undo = 0;              /* a session ended: AUX1 to be put back */
+static volatile int g_aux_backing = 0;           /* auxsrc aux1 runs */
+static void aux_back() {
+    if (!g_aux_undo || g_aux_pid || g_ao_ahead || g_ao_running) return;
+    g_aux_backing = 1;
+    if (!g_cp_polling && !close_left() && !(g_cp_busy && g_cp_busy())) {
+        g_aux_undo = 0;
+        int pid = spawnl(P_NOWAIT, CPL_AUXSRC, CPL_AUXSRC, "aux1", (char*)0), st = -1;
+        if (pid > 0) for (int i = 0; i < 100 && waitpid(pid, &st, WNOHANG) != pid; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); }
+        clog_val("Android Auto installed: AuxIn's input AUX1 again, status", st);
+    }
+    g_aux_backing = 0;
+}
 static void aux_start() {
+    for (int i = 0; g_aux_backing && i < 120; ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); }
     clog("0x80: AuxIn's input AUX1 -> DEC2 (the DRA300's decoder 3): auxsrc starts, the display start waits for it");
     if (g_aux_pid) {
         clog_val("auxsrc dec2: the one started before still runs, pid", g_aux_pid);
@@ -2853,6 +2873,7 @@ static void* cp_poll_thread(void*) {
     if ((g_v.st != V_IDLE || g_p.st != P_IDLE) && !auto_busy_control()) hmi_post(JOB_VOICE);
     keys_restore();
     dsp_release();
+    if (file_exists(CPL_AA_DSP_IMG) && file_exists(CPL_AUXSRC)) g_aux_undo = 1;   /* aux_back */
     ao_done(g_session_shown);
     char rs[160]; snap(g_cp_result(), rs, sizeof rs);
     status_show(app, rs[0] ? rs : snap(g_cp_status(), st, sizeof st));
@@ -4892,6 +4913,7 @@ static void hmi_ao_loop(volatile int* quit_flag) {
     if (!g_mme_mtx_ready) g_mme_mtx_ready = pthread_mutex_init(g_mme_mtx, 0) == 0;
     g_mme_t0 = mono_ms();
     while (!(*quit_flag) && g_app) {
+        aux_back();
         int st = ao_eval();
         int on = st == AO_ON;
         int usb = file_exists(CPL_IO_USB);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.3 in devararendy/bmw-cic-mmi
+
+`libaahmi.so` only, taken from upstream's release/1.1.4 (a9d7da9, bae0790, 1ded1d1); not yet tried in a car as this build:
+
+- Black "Auto" page after Exit, OPTION or a session end: the plugin page opens instead.
+- MENU during the PDC / camera view no longer loops between the menu and Android Auto.
+- Android Auto started during the PDC / camera view: its page is opened again after it.
+
 ## Unreleased
 
 ### New features

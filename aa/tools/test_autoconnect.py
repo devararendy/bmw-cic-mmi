@@ -13,6 +13,7 @@ namespace bmw { struct PluginApp {}; }
 static bmw::PluginApp app, *g_app=&app;
 typedef int (*fn_int)();
 static fn_int g_aa_busy;
+static volatile int g_boot_ready;
 static int g_aux_job_connect,g_aa_polling,g_user_off,g_live_disp,g_l1_shown,g_aux_stop;
 static int g_recover_n,g_recover_hidden,usb=1,enabled=1,mark,retry,run,watch_calls,token,pressure;
 static unsigned now;

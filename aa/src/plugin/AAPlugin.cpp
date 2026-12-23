@@ -225,6 +225,8 @@ static volatile int g_opt_page = 0;
  * HMI show list are done (park_tick), not from the "Stopping..." message that comes before them. Car 2026-12-21 (beter):
  * after the phone's Exit the HMI stayed half drawn, MENU then no longer entered AA. */
 static volatile int g_main_pending = 0;
+static int g_parked = 0;                 /* AA hidden, decoder running (park_tick) */
+static volatile int g_boot_ready;         /* boot gate: the CIC has finished loading */
 static void park_tick(bmw::PluginApp* app);
 static long g_live_disp_ms = 0;
 
@@ -292,11 +294,25 @@ static void key_sample(int focus, const KeyMap* map) {
  * followed by the camera view within 3 s counts as the camera's: AA comes back after it. */
 static volatile long g_focus_left_ms = 0;
 static volatile int g_cam_took_aa = 0;
+/* The CIC keeps the AA page in its history: after the phone's Exit, OPTION or a session end, BACK or CD/Multimedia
+ * comes back to it with nothing on it (C13 car 2026-12-22, C1A too). HMI thread: the AA page is in front and AA is
+ * not wanted on it -> the plugin page. A focus loss (g_focus_left) still brings AA itself back. */
+static long g_main_ms = 0;               /* plugin page opened by us: its own page change is no return */
+static int page_back() {
+    if (g_live_disp || g_cam_view || g_main_pending || g_opt_page) return 0;
+    if (g_main_ms && (unsigned long)(mono_ms() - g_main_ms) < 1500UL) return 0;
+    if (!g_aa_polling && !g_boot_ready) return 0;      /* the CIC restores its last page while it still loads */
+    if (g_aa_polling && (g_focus_left || (g_live_user && (!g_aa_proj || g_aa_proj())))) return 0;   /* AA on its way */
+    if (g_parked) g_opt_page = 1; else g_main_pending = 1;   /* park_tick opens it */
+    alog("empty AA page -> plugin page"); auto_request(0);
+    return 1;
+}
 static void key_dispatch(int focus, const unsigned* values, unsigned valid) {
     if (!focus) {
         /* First key on the (empty) AA page after a focus loss: bring the picture back
            instead of sending the key to the phone (fallback for the focus path below). */
         if (g_focus_left && !g_live_user && g_aa_polling) { g_live_user = 1; g_focus_left = 0; alog("key -> resume AA display"); return; }
+        if (page_back()) return;
         aa_forward_key(values, valid);
         return;
     }
@@ -332,6 +348,7 @@ static void visible_event(int vis) {
     if (vis != 1) return;
     if (g_cam_view || (g_cam_gone_ms && (unsigned long)(mono_ms() - g_cam_gone_ms) < 2000UL)) return;   /* camera guard's */
     if (g_focus_left && !g_live_disp && g_aa_polling) { g_focus_left = 0; g_live_user = 1; alog("AA page visible -> resume AA display"); }
+    else page_back();
 }
 static bool onVisible(void*, const KeyMap& map) {
     int vis = -1;
@@ -784,14 +801,18 @@ static void menu_restore() {
  *    no IBA step on the sink (iba_do waits), focus events held back;
  *  - view gone, source 8 again: our geometry and the fade-in are applied again (AA picture back);
  *  - view gone, source left at 0: the display is closed normally and started again. */
-static int g_parked = 0;
 static volatile int g_park_drop = 0;     /* display being stopped while hidden: forget, never re-show */
 static void tui_keys_release(const char* why);
 /* As the CarPlay port's camera guard (cpl_hmi.cpp cam_tick / cam_page_event): the application in front before the
  * view is remembered; the view counts as gone after 2 ticks without it; if another application is in front after
  * it (the user switched away during the view) AA is left; else AA comes back and its page is opened again (some
  * builds land on another page after reverse), with L1 taken back. */
+/* Car 2026-12-22 (C1A): the CIC's main menu (application 15) was in front before the PDC view too, so MENU during the
+ * view looked like its end: AA's page opened again, the view came back 0.2-0.8 s later, seven times over. MENU during
+ * the view, or the main menu after a view that came right back over AA, is the user's: AA stays hidden. */
 static int g_cam_app = -1, g_cam_off = 0;
+static int g_cam_menu = 0, g_cam_bounced = 0;
+static long g_cam_reopen_ms = 0;
 static void cam_tick() {
     long now = mono_ms();
     static int last_v = -1;
@@ -806,7 +827,9 @@ static void cam_tick() {
     if (view) {
         g_cam_off = 0;
         if (!g_cam_view) {
-            g_cam_view = 1; g_cam_gone_ms = 0;
+            g_cam_view = 1; g_cam_gone_ms = 0; g_cam_menu = 0;
+            g_cam_bounced = g_cam_reopen_ms && (unsigned long)(now - g_cam_reopen_ms) < 3000UL;
+            g_cam_reopen_ms = 0;
             if (g_focus_left && !g_live_user && g_aa_polling && now - g_focus_left_ms < 3000) {
                 g_cam_took_aa = 1; alog("camera guard: focus loss was the camera's, AA back after it");
             } else if (g_live_disp && g_live_user) g_cam_took_aa = 1;
@@ -825,16 +848,33 @@ static void cam_tick() {
     g_cam_view = 0; g_cam_gone_ms = now; g_cam_off = 0;
     unlink(AAP_CAM_FLAG);
     alog("camera guard: view gone");
+    if (g_cam_took_aa && (g_cam_menu || (g_cam_bounced && app == 15))) {
+        g_cam_took_aa = 0; g_live_user = 0; g_focus_left = 0;
+        if (g_live_disp) g_park_want = 1;                      /* park_tick, in this same tick: as OPTION */
+        alog_val("camera guard: left for the CIC menu -> AA stays hidden, MENU key", g_cam_menu);
+    }
+    g_cam_menu = 0;
     if (g_cam_took_aa) {
         g_cam_took_aa = 0;
         if (g_focus_left && !g_live_user && g_aa_polling) { g_focus_left = 0; g_live_user = 1; alog("camera guard: resume AA display"); }
         else if (g_live_disp && g_live_user && !g_parked && g_app) {
             alog("camera guard: AA page opened again after the view");
+            g_cam_reopen_ms = now ? now : 1;
             g_app->triggerEvent(EVENT_OPEN_AA);
         }
     }
-    if (g_l1_shown && !g_parked) menu_hide_for_video();   /* L1 again: our list once a picture is on it */
+    if (g_l1_shown && !g_parked && !g_park_want) menu_hide_for_video();   /* L1 again: our list once a picture is on it */
     /* g_cam_resume: aa_poll_thread starts the display again once the close has finished */
+}
+/* AA is on screen: open its page, the iDrive keys come with it. Car 2026-12-22 (C1A): opened under the PDC view the page
+ * did not come to the front; the picture came back after the view, but no key reached AA. So it is opened again then,
+ * whatever application is in front; a MENU press from before AA was on screen does not count. */
+static void aa_page_open(bmw::PluginApp* app) {
+    if (g_cam_view) {
+        g_cam_took_aa = 1; g_cam_app = -1; g_cam_menu = 0; g_cam_bounced = 0;
+        alog("AA started during the camera / PDC view: its page again after it");
+    }
+    app->triggerEvent(EVENT_OPEN_AA);
 }
 /* Geometry hold + fade-in (HMI thread, every auto_tick ~250 ms while the layer is on).
  * Car finding: right after StartVideo the DVD service sets the sink rectangles back to
@@ -851,11 +891,11 @@ static void park_tick(bmw::PluginApp* app) {
     if (g_main_pending) {
         if (g_live_disp) g_main_pending = 0;                       /* AA shown again meanwhile */
         else if (!g_l1_shown && !g_cam_view && g_hmi_show_tries < 0 && !g_dsp_pid) {
-            g_main_pending = 0; alog("AA stopped: plugin page"); app->triggerEvent(EVENT_MAIN);
+            g_main_pending = 0; g_main_ms = mono_ms(); alog("AA stopped: plugin page"); app->triggerEvent(EVENT_MAIN);
         }
     }
     if (g_opt_page && g_parked && !g_live_disp) {        /* already hidden when OPTION came */
-        g_opt_page = 0; alog("KEY option: plugin page"); app->triggerEvent(EVENT_MAIN);
+        g_opt_page = 0; g_main_ms = mono_ms(); alog("plugin page (AA hidden)"); app->triggerEvent(EVENT_MAIN);
     }
     if (g_park_want == g_parked || !g_iba_mgr) return;
     if (g_park_want) {
@@ -863,13 +903,13 @@ static void park_tick(bmw::PluginApp* app) {
         int fd = open(AAP_PARK_FLAG, O_WRONLY | O_CREAT | O_TRUNC, 0666); if (fd >= 0) close(fd);
         menu_restore();
         g_parked = 1; g_live_disp = 0; alog("fast switch: AA hidden, decoder keeps running");
-        if (g_opt_page) { g_opt_page = 0; alog("KEY option: plugin page"); app->triggerEvent(EVENT_MAIN); }
+        if (g_opt_page) { g_opt_page = 0; g_main_ms = mono_ms(); alog("KEY option: plugin page"); app->triggerEvent(EVENT_MAIN); }
     } else {
         unlink(AAP_PARK_FLAG);
         menu_hide_for_video();
         g_parked = 0; g_live_disp = 1; g_live_disp_ms = mono_ms(); g_opt_page = 0;
         alog("fast switch: AA shown again");
-        app->triggerEvent(EVENT_OPEN_AA);
+        aa_page_open(app);
     }
 }
 /* One step of the native flow (HMI thread only). */
@@ -1424,7 +1464,7 @@ static fn_int g_idle_ms;
 static volatile int g_auto_session, g_auto_shown, g_auto_ended, g_auto_reset;
 static volatile unsigned g_recover_since, g_job_since;
 /* Boot gate also for a manual Connect: a CIC still loading starves audio and video. */
-static volatile int g_boot_ready, g_manual_wait, g_manual_go;
+static volatile int g_manual_wait, g_manual_go;
 #define AA_BOOT_MAX_MS 120000u
 static int connect_ready() {
     return !g_aa_polling && !g_user_off && !g_live_disp && !g_l1_shown &&
@@ -1631,7 +1671,7 @@ struct NativeBackend {
     const char* last_message() { return g_iba_msg[0] ? g_iba_msg : "Could not complete the operation."; }
     void message(const char* s) {
         /* AA video on screen -> open our TerminalUI page (iDrive keys come to us). */
-        if (str_eq(s, "Player started.")) { g_live_disp = 1; g_live_disp_ms = mono_ms(); alog("display ON"); app->triggerEvent(EVENT_OPEN_AA); }
+        if (str_eq(s, "Player started.")) { g_live_disp = 1; g_live_disp_ms = mono_ms(); alog("display ON"); aa_page_open(app); }
         else if (g_live_disp && (str_eq(s, "Stopped.") || str_eq(s, "Error; resources released.") || str_eq(s, "Stopping and releasing resources..."))) {
             g_live_disp = 0; alog("display OFF");
             if (g_live_user || g_opt_page) g_main_pending = 1;
@@ -2329,6 +2369,7 @@ static void tui_keys_release(const char* why) {
 static int hk_key_hook(void* self, unsigned key, int pressed, int is_long, int* steps) {
     unsigned k = key & 0xffffu;
     int active = g_live_disp && !g_cam_view;
+    if (k == CIC_KEY_MENU && pressed && g_cam_view && !g_cam_menu) { g_cam_menu = 1; alog("KEY menu during the camera / PDC view"); }
     if (k == CIC_KEY_MENU && g_tk_appmgr_ok) {
         if (pressed) {
             if (active) {
@@ -2517,7 +2558,7 @@ static void parcel_reader_init() {
     alog("TerminalUI parcel reader unavailable");
 }
 static bool onLegacyParcel(const bmw::Parcel& p, bool focus) {
-    if (!g_aa_polling || !parcel_size || !parcel_raw) return false;
+    if (!parcel_size || !parcel_raw) return false;
     if (!focus && (g_tui_slot || g_cam_view)) return false;
     const unsigned len = parcel_size(&p);
     unsigned key = 0;
@@ -2541,6 +2582,7 @@ static bool onLegacyParcel(const bmw::Parcel& p, bool focus) {
             if ((!b[4] && g_live_disp && g_live_user) ||
                 (b[4] && !g_live_disp && g_focus_left && !g_live_user))
                 key_dispatch(1, v, 0);
+            else if (b[4]) page_back();
             return false;
         }
         key = b[5];
@@ -2551,6 +2593,7 @@ static bool onLegacyParcel(const bmw::Parcel& p, bool focus) {
     v[11] = key; v[12] = 1;
     /* The first action after losing focus only restores the display. */
     if (g_focus_left && !g_live_user) { key_dispatch(0, v, valid); return false; }
+    if (page_back()) return false;
     if (!g_live_disp || !g_live_user) return false;
     key_dispatch(0, v, valid);
     if (key < 13) { v[12] = 0; key_dispatch(0, v, valid); }

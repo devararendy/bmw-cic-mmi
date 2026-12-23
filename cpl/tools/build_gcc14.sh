@@ -2,6 +2,8 @@
 # Compile CarPlay's five binaries with the self-built GCC 14 SH-4 toolchain instead of QNX Momentics.
 #   cpl/tools/build_gcc14.sh [out dir]      (default cpl/out/gcc14)   TOOLCHAIN=/other/install
 # It gives cpl/tools/build.py the Momentics names it expects and calls its build functions; build.py is unchanged.
+# And Android Auto's HMI library aa/libaahmi.so (aa/src/plugin), with aa/tools/build.py's own function: make_test_stick.sh
+# and make_release.sh put it in place of release 1.1.3's, for the fixes taken from upstream's 1.1.4.
 # Only the binaries: no USB stick is made (that also needs the DSP blobs and the icons).
 set -euo pipefail
 CPL=$(cd "$(dirname "$0")/.." && pwd); OUT=${1:-$CPL/out/gcc14}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
@@ -19,7 +21,7 @@ chmod +x "$H/usr/bin/ntosh-ld"
 A=$("$TC/bin/$T-gcc" -print-libgcc-file-name); D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cp "$A" "$D/libgcc.a"
 (cd "$D" && "$TC/bin/$T-ar" x libgcc.a _movmem_i4.o && mv _movmem_i4.o _movstr_i4.o &&
   "$TC/bin/$T-ar" q libgcc.a _movstr_i4.o && "$TC/bin/$T-ar" d libgcc.a _movmem_i4.o); mv "$D/libgcc.a" "$G/libgcc.a"
-export QNX_HOST=$H QNX_TARGET=$OUT/momentics/target
+export NM=$TC/bin/$T-nm QNX_HOST=$H QNX_TARGET=$OUT/momentics/target
 python3 -B - "$CPL" "$OUT" <<'PY'
 import importlib.util, os, struct, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -60,8 +62,31 @@ def check_pages(f):
 
 b.compile_all = compile_all
 t = b.Tool()
-for f in (b.build_libcicplay(t, out, b.AA / 'third_party/mbedtls'), b.build_plugin(t, out), b.build_auxsrc(t, out),
+for f in () if os.environ.get('ONLY') == 'aa' else (   # ONLY=aa: just Android Auto's part
+          b.build_libcicplay(t, out, b.AA / 'third_party/mbedtls'), b.build_plugin(t, out), b.build_auxsrc(t, out),
           b.build_cicaalive(t, out), b.build_dspload(t, out)):
     check_pages(f)
     print(f'{f.stat().st_size:9d}  {f}')
+
+aa = importlib.util.spec_from_file_location('aabuild', cpl.parent / 'aa/tools/build.py')
+a = importlib.util.module_from_spec(aa); aa.loader.exec_module(a)
+tmp = out / 'aa/build'; tmp.mkdir(parents=True, exist_ok=True)
+# Not in this toolchain's headers; the values are those in release 1.1.3's own libaahmi.so (its calls at 0x1186a, 0x11eaa).
+(tmp / 'compat.h').write_text('#define _NTO_TCTL_IO 1\n#define SCHED_FIFO 1\nint ThreadCtl(int, void *);\n')
+class AaTool(a.Tool):
+    def run(self, tool, args, quiet=False):
+        pre = ['-include', tmp / 'compat.h'] if tool == 'ntosh-gcc-3.3.5' else []
+        if tool.startswith('ntosh-g'):   # written for GCC 3.3.5: no optimisations built on what the C standard leaves open
+            pre += ['-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks']
+        if tool == 'ntosh-ld' and tmp / 'libaahmi.so' in args:
+            args = [libc if str(x).endswith('/lib/libc.so.2') else x for x in args]
+        return super().run(tool, pre + args, quiet)
+at = AaTool(); (tmp / 'libc').mkdir(exist_ok=True)
+# This toolchain's libc.so.2 lacks ThreadCtl, which the CIC's has: linked against a stub with it and that one's names.
+nm = os.popen(f"'{os.environ['NM']}' -D --defined-only '{at.target}/shle/lib/libc.so.2'").read()
+libc = a.stub_lib(at, tmp / 'libc', 'libc.so.2', {l.split()[-1].split('@')[0] for l in nm.splitlines()} | {'ThreadCtl'})
+a.build_plugin(at, tmp)
+f = out / 'aa/libaahmi.so'; a.package_binary(at, tmp / 'libaahmi.so', f); check_pages(f)
+(out / 'aa/texts.bin').write_bytes((tmp / 'texts.bin').read_bytes())
+print(f'{f.stat().st_size:9d}  {f}')
 PY

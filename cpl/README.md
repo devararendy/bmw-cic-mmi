@@ -138,8 +138,9 @@ records the CIC's language number (`mmi.language=`).
 ## Android Auto on the same CIC
 
 CarPlay (or the Android screen) and Android Auto (`../aa/`, 1.1.3, on the same install stick or on its own) can be used
-one after the other without a CIC reboot. Tested so far on a Mac only (`tests/l1_coexist`, the installers), not in a car.
-Only CarPlay does anything for this; Android Auto is used as it is. Each plugin links its own patched DSP image over
+one after the other without a CIC reboot. In the car (E84, HmiMain 9283417A, 2026-12-23): both install from one stick, and
+the Android screen has its picture before and after an Android Auto session. The sound hand-back below is tested on a Mac
+only (`tests/aux_handback`). Only CarPlay does anything for this. Each plugin links its own patched DSP image over
 the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same steering-wheel keys.
 
 - **DSP image.** CarPlay's `dspload on` removes Android Auto's link before it links its own image (the DSP is then
@@ -159,9 +160,18 @@ the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same 
   CarPlay needs the CIC's own handler, which it remembers in `/mnt/hbdebug/cpl/ptt_stock.bin`: CPPlugin.so reads it
   when it is loaded at boot (before Android Auto's autoconnect can hook the key) and any session that finds it free
   writes it too.
+- **Sound.** Both play music through AuxIn (0x80) by renaming its input `AUX1` to `DEC2` in the CIC's audio process.
+  Android Auto (AA Audio) looks for `AUX1` and knows only its own state file. So with Android Auto installed CarPlay runs
+  `auxsrc aux1` once its session and display are over (`aux_back()`); with the name left at `DEC2`, Android Auto fell back
+  to the decoder of the CIC's own HDD player. In **BT Audio**, Android Auto's default, its music comes over Bluetooth, is
+  heard only while Bluetooth is the CIC's source, and the skip keys are not sent to the phone.
 - **Video and the stop file.** CarPlay has its own ring `/cpl_live` and stop file `/dev/shmem/cpl.live.stop`; Android
   Auto's `/cicaa_live` is only looked at. CarPlay does not start its `cicaalive` or relink the DSP while Android Auto's
   `cicaalive` reads `/cicaa_live`.
+
+`../aa/` is release 1.1.3 plus three fixes from upstream's coming 1.1.4 (a9d7da9, bae0790, 1ded1d1): the empty, black
+"Auto" page after a session, MENU during the PDC view, and a start during it. They are all in `libaahmi.so`, which
+`tools/build_gcc14.sh` builds; the rest on the stick is the release's own.
 
 Known limitations (Android Auto itself does not check for CarPlay):
 

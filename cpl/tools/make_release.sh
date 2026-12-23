@@ -54,7 +54,8 @@ if [ -n "${AA_ZIP:-}" ]; then
 ANDROID AUTO (AAPlugin 1.1.3, https://github.com/josemalm32/bmw-cic-androidauto, noncommercial licence)
 The menu offers Install both, Install CarPlay (with the Android screen) and Install Android Auto, and removes each alone.
 Android Auto is an entry of its own in Multimedia. Use one at a time: press Disconnect before you start another.
-Using them on one CIC has not been tried in a car yet.
+Music and the steering-wheel skip keys: choose AA Audio on its page. In BT Audio (the default) music comes over Bluetooth.
+Right-hand drive: a file driver.txt with the word right in the root of the stick, before installing.
 E
   sed -i.bak -e 's/^Removes Apple CarPlay and the Android screen/Removes Apple CarPlay, the Android screen and Android Auto/' -e 's/ Android Auto (AAPlugin) stays\.//' "$R/README.txt"; rm "$R/README.txt.bak"
   for d in "$K" "$R"; do (cd "$d" && find . -type f ! -name SHA256SUMS.txt | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS.txt); done

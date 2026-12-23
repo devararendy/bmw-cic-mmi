@@ -12,6 +12,10 @@ code = r"""
 namespace bmw { struct Parcel { unsigned n; unsigned char* data; }; }
 enum { AA_SCREEN=210, AA_KEYS=211, CICAA_IN_REL=1, CICAA_IN_KEY=2 };
 static int g_live_disp=1,g_live_user=1,g_aa_polling=1,g_logs,g_cam_view,g_focus_left,g_park_want;
+static int g_boot_ready,g_main_pending,g_opt_page,g_parked,proj=1,requested;
+static int proj_fn(){return proj;}
+static int (*g_aa_proj)()=proj_fn;
+static void auto_request(int c){assert(c==0);++requested;}
 static long g_cam_gone_ms,g_live_disp_ms,g_focus_left_ms;
 static long mono_ms(){ return 5000; }
 static void alog(const char*){}
@@ -27,7 +31,7 @@ static void g_aa_input(int type,int code,int val){
 static unsigned sizeOf(const bmw::Parcel* p){return p->n;}
 static const unsigned char* raw(const bmw::Parcel* p){return p->data;}
 """ + section("static void aa_forward_key(", "typedef bmw::Map<unsigned") + section(
-    "static void key_dispatch(int focus, const unsigned* values, unsigned valid) {", "static bool onKeys("
+    "static long g_main_ms = 0;", "static bool onKeys("
 ) + section("static unsigned long* g_tui_slot", "static void parcel_reader_init") + section("static bool onLegacyParcel(", "static void add2(") + r"""
 int main(){
     unsigned char b[]={0,211,0,0,0,8};
@@ -49,7 +53,7 @@ int main(){
     p.data=0; onLegacyAction(0,p); p.data=b;
     b[5]=15; onLegacyAction(0,p); b[5]=2;
     unsigned long slot=1; g_tui_slot=&slot; onLegacyAction(0,p); g_tui_slot=0;
-    g_aa_polling=0; onLegacyAction(0,p); g_aa_polling=1;
+    g_aa_polling=0; onLegacyAction(0,p); assert(!requested && !g_main_pending); calls=0; g_aa_polling=1;
     g_cam_view=1; onLegacyAction(0,p);
     unsigned char f[]={0,210,0,1,0}; bmw::Parcel focus={5,f};
     onLegacyFocus(0,focus); assert(g_live_user); g_cam_view=0;
@@ -67,6 +71,21 @@ int main(){
     k4[3]=72; calls=0; onLegacyAction(0,p4); assert(!calls);            /* skip event: not ours */
     k4[2]=1; k4[3]=10; calls=0; onLegacyAction(0,p4); assert(!calls);   /* 0x10a: out of range */
     bmw::Parcel f4={4,k4}; calls=0; onLegacyFocus(0,f4); assert(!calls); /* a 4-byte focus parcel is no key */
+    /* the CIC returns to the AA page with nothing on it: the plugin page, never AA by itself */
+    g_live_disp=0; g_live_user=1; g_focus_left=0; proj=0; f[4]=255; g_boot_ready=1;       /* phone's Exit */
+    g_main_pending=1; onLegacyFocus(0,focus); assert(!requested); g_main_pending=0;   /* plugin page still opening */
+    g_main_ms=4000; onLegacyFocus(0,focus); assert(!requested);                       /* our own page change */
+    g_main_ms=3000; f[4]=0; onLegacyFocus(0,focus); assert(!requested);               /* focus loss */
+    f[4]=255; onLegacyFocus(0,focus); assert(requested==1 && g_main_pending && !g_opt_page);
+    onLegacyFocus(0,focus); assert(requested==1);
+    g_main_pending=0; k4[2]=0; k4[3]=13; onLegacyAction(0,p4); assert(requested==2 && !calls);
+    g_main_pending=0; { unsigned v[16]={0}; v[11]=13; key_dispatch(0,v,1u<<11); assert(requested==3 && !calls); }   /* C13 key hook */
+    g_main_pending=0; proj=1; onLegacyFocus(0,focus); assert(requested==3);           /* display on its way */
+    g_live_user=0; g_parked=1; onLegacyFocus(0,focus);                                /* OPTION: hidden, decoder on */
+    assert(requested==4 && g_opt_page && !g_main_pending && !g_live_user);
+    g_opt_page=0; g_parked=0; g_aa_polling=0; g_boot_ready=0;
+    onLegacyFocus(0,focus); assert(requested==4);                                     /* CIC still loading */
+    g_boot_ready=1; onLegacyFocus(0,focus); assert(requested==5 && g_main_pending);   /* no session */
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
