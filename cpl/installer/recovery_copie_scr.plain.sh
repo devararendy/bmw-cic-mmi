@@ -2,7 +2,7 @@
 # CarPlay (CPPlugin) recovery / uninstall script for the BMW CIC HIGH (encoded as /fs/usb0/copie_scr.sh).
 #
 # Removes CarPlay from the CIC:
-#   flash /mnt/EFS_RO/Hmi/data/ro/Plugins/CPL
+#   flash /mnt/EFS_RO/Hmi/data/ro/Plugins/CPL and CPA (Android Screen)
 #   alt   /mnt/hbuser/*/ro/Plugins/CPL (if present)
 #   HDD   /mnt/hbdebug/cpl
 #
@@ -30,8 +30,10 @@ flush() {
 ANY=0
 [ -d "$CTARGET" ] && ANY=1
 [ -d "$CDIR" ] && ANY=1
+[ -d "$PLUG/CPA" ] && ANY=1
 for ALT in /mnt/hbuser/*/ro/Plugins; do
     [ -d "$ALT/CPL" ] && ANY=1
+    [ -d "$ALT/CPA" ] && ANY=1
 done
 if [ "$ANY" = 0 ]; then
     echo "NOTHING_TO_REMOVE"
@@ -83,6 +85,29 @@ save_logs
 
 CHANGED=0
 FLASH_OK=1
+
+# ---- 0. The menu entry Android Screen (Plugins/CPA), which CarPlay's plugin runs: before it ----
+ATARGET="${CTARGET%/*}/CPA"
+if [ -d "$ATARGET" ]; then
+    flush
+    if mount -uw /mnt/EFS_RO || mount -u -w /dev/fs0p3 /mnt/EFS_RO; then
+        rm -f "$ATARGET/CPAndroid.manifest"
+        rm -Rf "$ATARGET"
+        flush
+        mount -ur /mnt/EFS_RO || mount -u -r /dev/fs0p3 /mnt/EFS_RO
+        flush
+    fi
+    if [ -d "$ATARGET" ]; then
+        echo "CPL_ANDROID_REMOVE_FAILED $ATARGET"
+    else
+        echo "CPL_ANDROID_REMOVED"
+        CHANGED=1
+    fi
+fi
+for ALT in /mnt/hbuser/*/ro/Plugins/CPA; do
+    [ -d "$ALT" ] || continue
+    rm -Rf "$ALT" && echo "ALT_DIR_REMOVED $ALT" && CHANGED=1
+done
 
 # ---- 1. Plugin on flash (/mnt/EFS_RO/Hmi/data/ro/Plugins/CPL) ----
 FCHG=0

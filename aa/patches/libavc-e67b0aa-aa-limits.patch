@@ -1,0 +1,16 @@
+--- a/decoder/ih264d_defs.h
++++ b/decoder/ih264d_defs.h
+@@ -1,9 +1,10 @@
+ /** Maximum number of Sequence Parameter sets */
+-#define MAX_NUM_SEQ_PARAMS 32
++#define MAX_NUM_SEQ_PARAMS 4      /* AAPlugin DM642: AA uses id 0; 20 KB each */
+ 
+ /** Maximum number of Picture Parameter sets */
+-#define MAX_NUM_PIC_PARAMS 256
++#define MAX_NUM_PIC_PARAMS 4      /* AAPlugin DM642: AA uses id 0; 20 KB each */
+ 
+-#define MASK_ERR_SEQ_SET_ID   (0xFFFFFFE0)
+-#define MASK_ERR_PIC_SET_ID   (0xFFFFFF00)
++/* ids >= the limits above are rejected as errors */
++#define MASK_ERR_SEQ_SET_ID   (0xFFFFFFFC)
++#define MASK_ERR_PIC_SET_ID   (0xFFFFFFFC)

@@ -22,6 +22,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <pthread.h>
+#include <sched.h>
 #include "aa_core.h"
 #include "aa_usb.h"
 #include "cic_entropy.h"
@@ -91,6 +92,34 @@ static unsigned char *slurp(const char *path, size_t *n)
     return b;
 }
 
+/* The session thread (USB read, TLS decrypt, video and audio to the rings) as the CarPlay port's
+ * screen receive thread (bmw-cic-mmi cicplay.c): at a flat high priority, decrypting heavy video can
+ * starve HmiMain's priority-9 executor (watchdog resets); at a flat low one it stalls behind busy
+ * tasks. SCHED_SPORADIC: priority 11 for 10 ms per 50 ms (20 % of the CPU), 8 beyond that;
+ * round-robin at 8 if the kernel refuses it. */
+#ifdef __QNXNTO__
+static void session_prio(void)
+{
+    struct sched_param sp; int pol, rc;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = 11;
+    sp.sched_ss_low_priority = 8;
+    sp.sched_ss_max_repl = 32;              /* many short reads per frame: replenishments last a key frame */
+    sp.sched_ss_repl_period.tv_sec = 0; sp.sched_ss_repl_period.tv_nsec = 50 * 1000000L;
+    sp.sched_ss_init_budget.tv_sec = 0; sp.sched_ss_init_budget.tv_nsec = 10 * 1000000L;
+    rc = pthread_setschedparam(pthread_self(), SCHED_SPORADIC, &sp);
+    if (rc) {
+        memset(&sp, 0, sizeof sp); sp.sched_priority = 8;
+        lg("session thread: SCHED_SPORADIC refused (%d): round-robin 8 rc=%d", rc,
+           pthread_setschedparam(pthread_self(), SCHED_RR, &sp));
+    }
+    pthread_getschedparam(pthread_self(), &pol, &sp);
+    lg("session thread priority %d policy %d%s", sp.sched_priority, pol, pol == SCHED_SPORADIC ? " (sporadic 11/8, 10 ms per 50 ms)" : "");
+}
+#else
+static void session_prio(void) {}
+#endif
+
 static void *worker(void *arg)
 {
     aa_transport_t t;
@@ -101,9 +130,16 @@ static void *worker(void *arg)
     int stage;
     (void)arg;
     g_t0 = now_s();
+    /* Installer diagnostics: record the library actually running this boot. */
+    {
+        static const char version[] = AAP_VERSION "\n";
+        int fd = open("/dev/shmem/aap.runtime", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) { write(fd, version, sizeof(version) - 1); close(fd); }
+    }
     g_logon = access(AAP_LOGS_ON, F_OK) == 0;
     if (g_logon) mkdir(AAP_LOGDIR, 0755);
     lg("=== libcicaa " AAP_VERSION " ===");
+    session_prio();
     crt = slurp(AAP_DIR "/hu.crt", &cn);
     key = slurp(AAP_DIR "/hu.key", &kn);
     if (!crt || !key) {
@@ -117,15 +153,37 @@ static void *worker(void *arg)
     st("Waiting for phone on USB...");
     /* 30 s instead of 120 s: a Connect without phone used to stay armed for two minutes
        and then connected by surprise when the phone was plugged in later. */
-    if (aa_usb_open(lg, st, 30, &t) != 0) {
-        snprintf(g_result, sizeof g_result, "no Android Auto phone detected");
-        st("No phone");
-    } else {
-        stage = aa_session(&t, &pki, lg, st, sum, sizeof sum);
-        snprintf(g_result, sizeof g_result, "stage %d/7: %s", stage, sum);
-        st(stage >= 7 ? "Session ended" : "Session ended with error");
+    {
+        extern int g_aa_stale_frames;
+        extern int g_aa_lost;
+        int tries;
+        g_aa_lost = 0;
+        for (tries = 0; tries < 2; ++tries) {
+            g_aa_stale_frames = 0;
+            if (aa_usb_open(lg, st, 30, &t) != 0) {
+                snprintf(g_result, sizeof g_result, "no Android Auto phone detected");
+                st("No phone");
+                aa_usb_close();
+                break;
+            }
+            stage = aa_session(&t, &pki, lg, st, sum, sizeof sum);
+            snprintf(g_result, sizeof g_result, "stage %d/7: %s", stage, sum);
+            /* V61 (issue 45): version answered, TLS not, and frames of an old session seen:
+               the phone is stuck in the session that broke. USB reset of the phone and one
+               more attempt (it enumerates again and starts AA afresh). */
+            if (tries == 0 && stage == 1 && g_aa_stale_frames > 0) {
+                lg("V61 phone stuck in an old session (%d stale frames) -> USB reset, retry", g_aa_stale_frames);
+                st("AA: resetting the phone's USB");
+                aa_usb_reset();
+                aa_usb_close();
+                sleep(3);
+                continue;
+            }
+            st(stage >= 7 ? "Session ended" : "Session ended with error");
+            aa_usb_close();
+            break;
+        }
     }
-    aa_usb_close();
     free(crt); free(key);
     lg("RESULT %s", g_result);
     g_busy = 0;

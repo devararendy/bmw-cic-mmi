@@ -1,0 +1,7 @@
+--- a/decoder/ivd.h
++++ b/decoder/ivd.h
+@@ -1,2 +1,3 @@
+ #define SEI_FGC_MAX_NUM_MODEL_VALUES 6
+-#define SEI_FGC_MAX_NUM_INTENSITY_INTERVALS 256
++/* AAPlugin DM642: film grain SEI is skipped (ih264d_sei.c); 256 made every picture 20 KB */
++#define SEI_FGC_MAX_NUM_INTENSITY_INTERVALS 1

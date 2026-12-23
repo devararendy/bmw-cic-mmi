@@ -1,0 +1,12 @@
+--- a/decoder/ih264d_api.c
++++ b/decoder/ih264d_api.c
+@@ -1,1 +1,3 @@
+-    ps_dec->u4_static_bits_buf_size = 256000;
++    /* Before SPS: aavc feeds only the bounded parameter record (<=256 bytes).
++       After SPS, libavc switches to its independent full-size NAL buffer. */
++    ps_dec->u4_static_bits_buf_size = 4096;
+@@ -1,1 +1,4 @@
+             size = MAX(256000, ps_dec->u2_pic_wd * ps_dec->u2_pic_ht * 3 / 2);
++            /* AAPlugin DM642: AV_LIMIT and RAW_MAX cap a complete access unit at 256 KiB.
++             * Leave libavc its eight read-ahead bytes in addition to EXTRA_BS_OFFSET. */
++            size = MIN(size, 262144 + 8);

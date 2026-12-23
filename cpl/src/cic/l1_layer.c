@@ -101,6 +101,7 @@ enum { A_TAKE, A_FLIP, A_HMI, A_OWN, A_TIMER, A_N };
 enum { AUTO_OFF, AUTO_ARMED, AUTO_SHOWN, AUTO_BACK, AUTO_HELD };
 static const char *const k_assert_name[A_N] = {"take", "flip", "HmiMain show", "own show", "timer"};
 
+#define L1_HOOK_MAX 4
 static pthread_mutex_t g_l1m = PTHREAD_MUTEX_INITIALIZER;   /* every libgf call and the fields of L1S */
 static struct {
     int api_ok, api_tried;
@@ -111,8 +112,12 @@ static struct {
     int nsurf, zone;
     /* hook */
     int hook;                        /* 1 installed, -1 failed for good, 0 not tried */
-    lmgr_show_fn real_show;
+    lmgr_show_fn real_show;          /* the client's: our own lists */
     unsigned hook_slots;
+    int hook_kept;                   /* another hook went in front of ours */
+    void **hook_slot[L1_HOOK_MAX];   /* the patched slots and what each held (the client's, or Android Auto's hook) */
+    void *hook_was[L1_HOOK_MAX];
+    lmgr_show_fn next_show;          /* HmiMain's lists go on to it: real_show, or Android Auto's hook */
     /* route */
     int mode_on;                     /* surfaces made for the route (until l1_surfaces_free) */
     int want;                        /* the plugin holds the screen with L1 */
@@ -832,11 +837,11 @@ static int show_with_menu(int *cids, int n, int display)
 {
     int list[33], i, rc;
     if (n < 0 || n > 32)
-        return L1S.real_show(cids, n, display);
+        return L1S.next_show(cids, n, display);
     list[0] = L1_CID_MENU;
     for (i = 0; i < n; i++)
         list[i + 1] = cids[i];
-    rc = L1S.real_show(list, n + 1, display);
+    rc = L1S.next_show(list, n + 1, display);
     g_l1api.opacity(L1_CID_MENU, 255, display);
     return rc;
 }
@@ -874,12 +879,12 @@ static int l1_show_hook(int *cids, int n, int display)
             L1S.post_why = "1.5 s after HmiMain's cid 28 list (camera / video)";
         }
         pthread_mutex_unlock(&g_l1m);
-        return add ? show_with_menu(cids, n, display) : L1S.real_show(cids, n, display);
+        return add ? show_with_menu(cids, n, display) : L1S.next_show(cids, n, display);
     }
     pthread_mutex_lock(&g_l1m);
     add = display == 0 && cids && L1S.autost == AUTO_BACK && L1S.menu_off && !has_menu && g_l1api.opacity;
     pthread_mutex_unlock(&g_l1m);
-    rc = add ? show_with_menu(cids, n, display) : L1S.real_show(cids, n, display);
+    rc = add ? show_with_menu(cids, n, display) : L1S.next_show(cids, n, display);
     if (display == 0) {
         pthread_mutex_lock(&g_l1m);
         L1S.last_no28_ms = l1_now_ms();
@@ -895,6 +900,9 @@ static int l1_show_hook(int *cids, int n, int display)
 }
 
 static struct l1_link *g_test_links;
+#ifndef __QNXNTO__
+static int g_test_aa;
+#endif
 
 /* Resolve a module's address (a d_ptr value or relocation r_offset) to a pointer. QNX sets l_addr to the
  * module's load base even for ET_EXEC executables (HmiMain is linked and loaded at 0x08040000 with absolute
@@ -907,7 +915,26 @@ static uintptr_t maddr(const struct l1_link *m, uint64_t v)
     return v < (uint64_t)m->l_addr ? m->l_addr + (uintptr_t)v : (uintptr_t)v;
 }
 
-/* Patches the module's slots of L1_SHOW_NAME that hold real. Returns the number patched. */
+/* A hook of another plugin's: an aligned code address outside HmiMain's own text (0x08040000 .. 0x0a000000; a stub in
+ * there is an import not resolved yet, which the loader would overwrite). As keys_install in cpl_hmi.cpp. */
+static int foreign_hook(uintptr_t p)
+{
+    return p && !(p & 1u) && !(p >= 0x08040000u && p < 0x0a000000u);
+}
+
+/* Android Auto (AAPlugin 1.1.3 on) wraps the same import, takes it only while it holds the client's pointer and keeps it
+ * until the CIC restarts. So with it installed ours goes in front of its hook, and is taken out again after each
+ * session (hook_release_locked). */
+static int aa_installed(void)
+{
+#ifndef __QNXNTO__
+    if (g_test_links)
+        return g_test_aa;
+#endif
+    return access(CPL_AA_DSP_IMG, F_OK) == 0;
+}
+
+/* Patches the module's slots of L1_SHOW_NAME that hold real (or Android Auto's hook). Returns the number patched. */
 static unsigned hook_module(const struct l1_link *m, lmgr_show_fn real)
 {
     const l1_dyn *d;
@@ -947,17 +974,28 @@ static unsigned hook_module(const struct l1_link *m, lmgr_show_fn real)
         for (off = 0; off + ent <= sizes[t]; off += ent) {
             const l1_rel *r = (const l1_rel *)(tabs[t] + (uintptr_t)off);   /* off, info: the same in REL and RELA */
             uint32_t type = L1_R_TYPE(r->info), si = L1_R_SYM(r->info);
-            void **slot;
+            void **slot, *was;
             if ((type != L1_R_JMP_SLOT && type != L1_R_GLOB_DAT) || !si)
                 continue;
             if (strcmp(strtab + symtab[si].name, L1_SHOW_NAME) != 0)
                 continue;
             slot = (void **)maddr(m, r->off);
-            if (*slot != (void *)real) {
+            if (L1S.hook_slots >= L1_HOOK_MAX) {
+                LOGE(TAG, "l1.hook.slots: more than %d slots: %p not patched", L1_HOOK_MAX, (void *)slot);
+                continue;
+            }
+            was = *slot;
+            if (was != (void *)real && was != (void *)l1_show_hook && foreign_hook((uintptr_t)was) && aa_installed() &&
+                (!L1S.hook_slots || L1S.next_show == (lmgr_show_fn)was)) {
+                L1S.next_show = (lmgr_show_fn)was;
+                LOGI(TAG, "hook: slot %p holds another plugin's hook %p: ours goes in front of it", (void *)slot, was);
+            } else if (was != (void *)real || L1S.next_show != real) {
                 LOGE(TAG, "l1.hook.slot: %s slot %p in %s holds %p, not the client's %p: not patched", L1_SHOW_NAME,
                      (void *)slot, m->l_name && m->l_name[0] ? m->l_name : "(main)", *slot, (void *)real);
                 continue;
             }
+            L1S.hook_slot[L1S.hook_slots] = slot;
+            L1S.hook_was[L1S.hook_slots++] = was;
             *slot = (void *)l1_show_hook;     /* one aligned word: a caller reads the old or the new address */
             patched++;
             LOGI(TAG, "hook: %s slot %p (%s) in %s now %p", L1_SHOW_NAME, (void *)slot,
@@ -975,7 +1013,8 @@ static int hook_install(void)
     if (L1S.hook)
         return L1S.hook > 0 ? 0 : -1;
     L1S.hook = -1;
-    L1S.real_show = g_l1api.show;
+    L1S.real_show = L1S.next_show = g_l1api.show;
+    L1S.hook_slots = 0;
     if (!map) {
         void *self = dlopen(NULL, RTLD_NOW);
         struct l1_rdebug *rd = self ? (struct l1_rdebug *)dlsym(self, "_r_debug") : NULL;
@@ -997,9 +1036,31 @@ static int hook_install(void)
         return -1;
     }
     L1S.hook = 1;
-    L1S.hook_slots = n;
     LOGI(TAG, "hook: %u slot(s) of %s wrapped (%u modules)", n, L1_SHOW_NAME, mods);
     return 0;
+}
+
+/* After a session, only with Android Auto installed: the slots get back what they held, once nothing of ours needs
+ * HmiMain's lists any more (the capture bound, the menu's opacity back, the plugin told). Without it the hook stays, as
+ * before. next_show stays set: a list may still be on its way through our hook. The next session installs it again. */
+static void hook_release_locked(void)
+{
+    unsigned i, kept = 0;
+    if (L1S.hook <= 0 || L1S.mode_on || L1S.asserting || L1S.unbound || L1S.disable_pending || L1S.menu_off ||
+        L1S.autost != AUTO_OFF || L1S.hook_kept || !aa_installed())
+        return;
+    for (i = 0; i < L1S.hook_slots; i++)
+        kept += *L1S.hook_slot[i] != (void *)l1_show_hook;
+    if (kept) {
+        L1S.hook_kept = 1;               /* another hook in front of ours calls it: it stays for good */
+        LOGW(TAG, "l1.hook.kept: another hook is in front of ours: left in place");
+        return;
+    }
+    for (i = 0; i < L1S.hook_slots; i++)
+        *L1S.hook_slot[i] = L1S.hook_was[i];
+    L1S.hook = 0;
+    L1S.last_list_28 = L1S.blocked = 0;  /* not seen from here on: as before the first session */
+    LOGI(TAG, "hook: taken out again (%u slot(s)): Android Auto is installed", L1S.hook_slots);
 }
 
 /* ---------------- set-up ---------------- */
@@ -1205,6 +1266,7 @@ void l1_surfaces_free(void)
     L1S.again = 0;
     if (L1S.autost == AUTO_ARMED)
         L1S.autost = AUTO_OFF;
+    hook_release_locked();
     pthread_mutex_unlock(&g_l1m);
 }
 
@@ -1251,6 +1313,7 @@ void l1_handback(const char *why)
     if (L1S.autost == AUTO_ARMED || L1S.autost == AUTO_HELD)
         L1S.autost = AUTO_OFF;           /* shown or given back already: until the plugin has seen it (l1_auto_end) */
     handback_locked(why);
+    hook_release_locked();
     pthread_mutex_unlock(&g_l1m);
 }
 
@@ -1297,6 +1360,7 @@ int l1_auto_end(void)
     st = L1S.autost == AUTO_SHOWN ? (L1S.hmi_shows == L1S.auto_shows ? 2 : 1) : L1S.autost == AUTO_BACK ? 1 : 0;
     L1S.autost = AUTO_OFF;
     L1S.again = 0;
+    hook_release_locked();
     pthread_mutex_unlock(&g_l1m);
     return st;
 }
@@ -1635,6 +1699,7 @@ void l1_tick(void)
             LOGI(TAG, "L1 disabled (retry after a failed update at the hand-back)");
     }
     unblock_locked(now);
+    hook_release_locked();
     if (L1S.mode_on && now - L1S.stats_t0 >= (long long)g_l1t.stats_ms) {
         unsigned long d[A_N], sum = 0;
         double mins = (double)(now - L1S.stats_t0) / 60000.0;
@@ -1678,6 +1743,7 @@ uint32_t l1_ycc(void) { return L1S.ycc; }
 
 #ifndef __QNXNTO__
 void l1_test_links(struct l1_link *map) { g_test_links = map; }
+void l1_test_aa(int installed) { g_test_aa = installed; }
 void l1_test_regs(volatile uint32_t *page)
 {
     pthread_mutex_lock(&g_l1m);
@@ -1696,7 +1762,7 @@ void l1_test_regs(volatile uint32_t *page)
 void l1_test_reset(void)
 {
     pthread_mutex_lock(&g_l1m);
-    L1S.hook = 0;
+    L1S.hook = L1S.hook_kept = 0;
     L1S.api_tried = L1S.api_ok = 0;
     L1S.objs = 0;
     L1S.objs_fail = NULL;

@@ -501,7 +501,12 @@ static void paint(const screen *s) {
     char ft[FOOT_LEN + 1];
     rect(0, 0, g_w, g_h, C_BG);
     ctext(g_h / 8, s->title, 5, C_FG);
-    if (foot(ft) == 0) text(16, g_h - 26, ft, 2, C_DIM);
+    if (foot(ft) == 0) {
+        text(16, g_h - 26, ft, 2, C_DIM);
+        /* who changed this version, after the authors' own line; room is kept for the log copy, bottom right */
+        i = 16 + text_w(ft, 2) + 24;
+        if (i + text_w(T_MOD_BY, 2) < g_w - 340) text(i, g_h - 26, T_MOD_BY, 2, C_DIM);
+    }
     logs_indicator(s);
     if (s->kind == SCR_MENU) {
         int rh = 40, top = g_h / 8 + 50, bw = g_w / 2, bx, below = s->line1[0] || s->line2[0] ? 48 : 0;

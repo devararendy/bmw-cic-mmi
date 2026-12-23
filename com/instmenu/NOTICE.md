@@ -7,5 +7,7 @@ installer progress screen (aa/src/aapsplash/aapsplash.c), whose Required Notice 
 Its read of REMOTE_HMI with codingtool (src/instmenu_cic.h) follows the codingtool check of josemalm32's
 bmw-cic-androidauto (feat/codingauto), also under PolyForm Noncommercial 1.0.0.
 
+Changed in github.com/devararendy/bmw-cic-mmi: a line "Android screen + mod by devararendy" after the authors' own.
+
 Not included and not covered by this license: BMW firmware (HmiMain, system libraries; only symbol
 names and code patterns are referenced).

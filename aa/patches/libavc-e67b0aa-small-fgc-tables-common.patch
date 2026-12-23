@@ -1,0 +1,8 @@
+--- a/common/ih264_defs.h
++++ b/common/ih264_defs.h
+@@ -1,3 +1,4 @@
+ #define SEI_FGC_NUM_COLOUR_COMPONENTS 3
+ #define SEI_FGC_MAX_NUM_MODEL_VALUES 6
+-#define SEI_FGC_MAX_NUM_INTENSITY_INTERVALS 256
++/* AAPlugin DM642: film grain SEI is skipped (ih264d_sei.c); 256 made every picture 20 KB */
++#define SEI_FGC_MAX_NUM_INTENSITY_INTERVALS 1

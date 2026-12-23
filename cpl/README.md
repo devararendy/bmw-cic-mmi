@@ -101,7 +101,7 @@ If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_h
 
 ## Android screen (`CPLSET/android.txt`)
 
-Experimental; tried in one car (E84) with a Redmi Note 8 (Android 15) and a Galaxy S25 Edge (Android 17). The **Android** button on the CarPlay page shows an Android phone's screen with its
+Experimental; tried in one car (E84) with a Redmi Note 8 (Android 15) and a Galaxy S25 Edge (Android 17). The Multimedia entry **Android Screen** shows an Android phone's screen with its
 sound, over the glovebox USB port, and the iDrive controller operates it. The phone runs the server part of
 [scrcpy](https://github.com/Genymobile/scrcpy) 5.1 (`CPL/scrcpy-server` on the stick); nothing is installed on it. It needs
 Android 11 or later for the sound, 10 or later for the car's own display.
@@ -115,12 +115,16 @@ Android 11 or later for the sound, 10 or later for the car's own display.
 - The phone's own screen goes dark after 5 s while the phone stays awake and **unlocked** (`phone_screen_off=0` leaves it on). Do not
   lock it with its power button: some phones (Samsung) then stop the picture.
 - The loudness is set in the car. The phone's volume for this connection is turned up once something plays; its loudspeaker's is not touched.
-- CarPlay and Android cannot run at the same time: press Disconnect before changing over.
+- CarPlay, Android Screen and Android Auto cannot run at the same time: press Disconnect before changing over. Connect says so otherwise.
 - The phone's keyboard opens on the car's display. The display stays 1280x480: upright apps get a part of it. The phone may be
   locked, its session keeps the car's display on.
 - Protected video (Netflix and others) stays black. **Do not watch video or operate apps while driving.**
 
-Without a press of the button none of its code runs. It is removed with CarPlay.
+The entry is a plugin of its own, `CPAndroid.so` (5 KB of flash, `Plugins/CPA`), with only the page, its two buttons and its
+keys. The session runs in CarPlay's `libcicplay.so`, which `CPPlugin.so` loads for it (`src/plugin/cpl_android_api.h`), so
+CarPlay has to be installed; its MFi identity does not. Disconnect on either page ends the running session. Without a
+press of Connect no session code runs. It is removed with CarPlay by this fork's menu and recovery stick; after upstream's
+uninstaller the entry stays, without a function, until one of those is used. Test: `python3 tests/android_entry/run.py`.
 
 ## Languages
 
@@ -137,8 +141,10 @@ records the CIC's language number (`mmi.language=`).
 
 ## Android Auto on the same CIC
 
-CarPlay and Android Auto (`../aa/`, installed by its own stick) can be used one after the other without a CIC reboot.
-Only CarPlay does anything for this; Android Auto is used as it is. Each plugin links its own patched DSP image over
+CarPlay (or the Android screen) and Android Auto (`../aa/`, 1.1.3, on the same install stick or on its own) can be used
+one after the other without a CIC reboot. In the car (E84, HmiMain 9283417A, 2026-12-23): both install from one stick, and
+the Android screen has its picture before and after an Android Auto session. The sound hand-back below works
+there too (`tests/aux_handback`). Only CarPlay does anything for this. Each plugin links its own patched DSP image over
 the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same steering-wheel keys.
 
 - **DSP image.** CarPlay's `dspload on` removes Android Auto's link before it links its own image (the DSP is then
@@ -146,6 +152,11 @@ the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same 
   exists), every CarPlay session removes its own link when it ends (`dspload release`, no DSP reboot), because
   Android Auto's `dspload on` links only over the stock image. So with both installed, each CarPlay session starts
   with a DSP reboot; with CarPlay alone the link stays for the whole boot, as before.
+  An install or update of CarPlay takes Android Auto's link away first, or its image would pass for the car's own.
+- **Screen.** Both wrap HmiMain's import of `lmgrShowDisplayables` (`src/cic/l1_layer.c`, `../aa/src/plugin/l1/`).
+  Android Auto takes it only while it holds the client's own function, and keeps it until the CIC restarts. So with
+  Android Auto installed CarPlay takes its hook out after each session, and goes in front of Android Auto's when it
+  finds that one there. Without this, whichever plugin came second had no picture until the next CIC restart.
 - **Steering-wheel keys.** CarPlay hooks its keys when a session starts and gives them back when it ends; Android
   Auto hooks the skip keys and the voice key at its first Connect of a boot and keeps them. A CarPlay session that
   finds Android Auto's hook goes in front of it: what CarPlay does not take goes on to Android Auto's hook (which
@@ -153,15 +164,25 @@ the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same 
   CarPlay needs the CIC's own handler, which it remembers in `/mnt/hbdebug/cpl/ptt_stock.bin`: CPPlugin.so reads it
   when it is loaded at boot (before Android Auto's autoconnect can hook the key) and any session that finds it free
   writes it too.
+- **Sound.** Both play music through AuxIn (0x80) by renaming its input `AUX1` to `DEC2` in the CIC's audio process.
+  Android Auto (AA Audio) looks for `AUX1` and knows only its own state file. So with Android Auto installed CarPlay runs
+  `auxsrc aux1` once its session and display are over (`aux_back()`); with the name left at `DEC2`, Android Auto fell back
+  to the decoder of the CIC's own HDD player. In **BT Audio**, Android Auto's default, its music comes over Bluetooth, is
+  heard only while Bluetooth is the CIC's source, and the skip keys are not sent to the phone.
 - **Video and the stop file.** CarPlay has its own ring `/cpl_live` and stop file `/dev/shmem/cpl.live.stop`; Android
   Auto's `/cicaa_live` is only looked at. CarPlay does not start its `cicaalive` or relink the DSP while Android Auto's
   `cicaalive` reads `/cicaa_live`.
 
-Known limitations (Android Auto itself does not check for CarPlay):
+`../aa/` is release 1.1.3 plus three fixes from upstream's coming 1.1.4 (a9d7da9, bae0790, 1ded1d1): the empty, black
+"Auto" page after a session, MENU during the PDC view, and a start during it. They are all in `libaahmi.so`, which
+`tools/build_gcc14.sh` builds; the rest on the stick is the release's own.
 
-- Do not start Android Auto while a CarPlay session runs (e.g. wireless CarPlay and an Android phone plugged in):
-  Android Auto would find CarPlay's DSP link and the video route in use. End the CarPlay session first (Disconnect, or
-  the phone gone).
+Known limitations:
+
+- Connect is refused with a text while the other one's `cicaalive` runs (`tests/one_session`; both ways in the car,
+  2026-12-23). Android Auto does not see a CarPlay session without a picture yet (e.g. one still connecting): it
+  would find CarPlay's DSP link and the video route in use. End the CarPlay session first (Disconnect, or
+  the phone gone). The same goes for the Android screen: Android Auto resets the DSP under it.
 - If Android Auto's first Connect of a boot falls inside a CarPlay session, Android Auto has no steering-wheel keys
   until the next CIC reboot (it tries to hook them only once).
 - The voice key goes to Siri while Android Auto's hook is in the entry only if the CIC's handler is remembered

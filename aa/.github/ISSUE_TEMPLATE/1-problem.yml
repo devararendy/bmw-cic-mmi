@@ -1,0 +1,103 @@
+name: Problem with Android Auto
+description: Installed and listed in the CIC, but something does not work as expected.
+labels: [problem]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Without logs a problem usually cannot be found, so please:
+        1. Turn **Logs** on in the plugin page and reproduce the problem.
+        2. Plug the install stick in: the logs are moved to `AALOGS/`.
+        3. Attach `AAINSTALL.TXT`, `AASETTINGS.TXT` and the newest `AALOGS/<n>` folder as one zip.
+
+  - type: input
+    id: version
+    attributes:
+      label: AAPlugin version
+      placeholder: "1.1.3"
+    validations:
+      required: true
+
+  - type: input
+    id: car
+    attributes:
+      label: Car (model, year)
+      placeholder: "F10 520d, 2011"
+    validations:
+      required: true
+
+  - type: input
+    id: hmimain
+    attributes:
+      label: HmiMain build / profile
+      description: The `HMI_PROFILE` line of `AAINSTALL.TXT`, or `hmi_profile` in `AASETTINGS.TXT`.
+      placeholder: "B1107-501-1123B (F10 1107)"
+    validations:
+      required: true
+
+  - type: input
+    id: dsp
+    attributes:
+      label: DSP image
+      description: From `AAINSTALL.TXT` (for example 2363004).
+      placeholder: "2363004"
+
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: "Pixel 8, Android 15"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: What is affected
+      multiple: true
+      options:
+        - Connection / start
+        - Video
+        - Music / audio
+        - Navigation voice / Assistant / microphone
+        - iDrive or steering-wheel keys
+        - Reverse camera / PDC
+        - Autoconnect
+        - Installer
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: audio
+    attributes:
+      label: Audio mode
+      options:
+        - AA Audio (USB)
+        - BT Audio
+        - Not sure
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected, what you saw. When during the drive, how often.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Drag the zip with `AAINSTALL.TXT`, `AASETTINGS.TXT` and `AALOGS/<n>` here.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: Logs were on while the problem happened.

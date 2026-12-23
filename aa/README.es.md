@@ -52,7 +52,8 @@ En **Multimedia → Android Auto** aparece una pantalla con:
 * **Logs ON/OFF**: activa o desactiva el registro. **Por defecto no se escribe
   nada en ningún sitio.** Con logs ON se escribe en `/mnt/hbdebug/aap/logs/`; la
   próxima vez que arranques el CIC con el USB de instalación puesto, los logs se
-  copian al USB (`AALOGS/`) y se borran del CIC.
+  copian al USB en carpetas numeradas (`AALOGS/1/`, `AALOGS/2/`…) y solo se borran
+  del CIC tras verificar la copia.
 * **Estado**: línea con lo que está pasando.
 
 Los textos de estado siguen el idioma configurado en el CIC (se lee del HMI al abrir
@@ -75,6 +76,14 @@ en otros perfiles los textos quedan en inglés hasta añadirlas.
 5. El instalador copia solo lo que haya cambiado y **reinicia el CIC solo** si ha
    instalado algo. Al terminar deja `AAINSTALL.TXT` en el pendrive.
 6. Quita el pendrive (el coche tiene un solo USB: hace falta para el móvil).
+
+Si falla la instalación, revisa `AAINSTALL.TXT`. El instalador conserva una copia
+de los archivos que va a sustituir. `ROLLBACK_OK` indica que ha terminado la
+restauración. Si aparece `ROLLBACK_FAILED` o se corta la alimentación, conserva
+el USB y vuelve a ejecutar el instalador con el paquete completo. Si encuentra
+una instalación pendiente, intentará restaurarla antes de actualizar. Si aparece
+`REMOUNT_RO_FAILED`, no ha podido confirmar que la flash vuelva a estar en
+modo de solo lectura.
 
 Qué instala:
 

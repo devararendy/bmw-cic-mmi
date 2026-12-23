@@ -18,6 +18,9 @@
 #define T_LOADING                                                              \
   "Loading..." /* while the menu looks for the iDrive controller */
 
+/* after the authors' line, bottom left: this fork's part */
+#define T_MOD_BY "Android screen + mod by devararendy"
+
 /* the main menu: the line under the title is T_VERSION, " - " and one of
  * T_SUPPORT_* */
 #define T_VERSION "v" IM_VERSION

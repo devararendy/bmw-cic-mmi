@@ -35,24 +35,24 @@ static int cpl_lang_from_cic(int cic) {
     return cic >= 0 && cic < (int)sizeof kByCic ? kByCic[cic] : CPL_LANG_EN;
 }
 
-/* Group 1, in CPPlugin.so (NOR flash, so no pointers: one string) and in libcicplay.so: the five button labels
+/* Group 1, in CPPlugin.so (NOR flash, so no pointers: one string) and in libcicplay.so: the four button labels
  * and the words of the settings line. A line per language (en first, then de fr it es nl pt pl), CPL_WORDS words
  * on each, in CPL_W_* order, separated by '|'. */
 enum {
-    CPL_W_BTN_CONNECT, CPL_W_BTN_DISCONNECT, CPL_W_BTN_AUTO, CPL_W_BTN_LOGS, CPL_W_BTN_ANDROID, CPL_W_SET_AUTO, CPL_W_SET_LOG,
+    CPL_W_BTN_CONNECT, CPL_W_BTN_DISCONNECT, CPL_W_BTN_AUTO, CPL_W_BTN_LOGS, CPL_W_SET_AUTO, CPL_W_SET_LOG,
     CPL_W_ON, CPL_W_OFF, CPL_W_WAIT, CPL_W_CRASH, CPL_W_NO_HMI, CPL_W_NO_USB, CPL_W_PAUSE, CPL_WORDS
 };
 static const char kCplWords[] =
     CPL_MSG_BTN_CONNECT "|" CPL_MSG_BTN_DISCONNECT "|" CPL_MSG_BTN_AUTO "|" CPL_MSG_BTN_LOGS "|"
-    CPL_MSG_BTN_ANDROID "|" CPL_MSG_SET_AUTO "|" CPL_MSG_SET_LOG "|" CPL_MSG_SET_ON "|" CPL_MSG_SET_OFF "|" CPL_MSG_AUTO_WAIT "|"
+    CPL_MSG_SET_AUTO "|" CPL_MSG_SET_LOG "|" CPL_MSG_SET_ON "|" CPL_MSG_SET_OFF "|" CPL_MSG_AUTO_WAIT "|"
     CPL_MSG_AUTO_CRASH "|" CPL_MSG_AUTO_NO_HMI "|" CPL_MSG_AUTO_NO_USB "|" CPL_MSG_AUTO_PAUSE "\n"   /* en */
-    "Verbinden|Trennen|Autostart|Protokolle|Android|Autostart:| Protokoll:|ein|aus|wartet|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
-    "Connexion|Déconnexion|Ouverture auto|Journaux|Android|Auto :| Journal :|oui|non|attente|plantage|HMI absent|USB absent|pause\n"   /* fr */
-    "Collega|Scollega|Avvio automatico|Registri|Android|Avvio:| Registro:|sì|no|attesa|errore|HMI assente|USB assente|pausa\n"   /* it */
-    "Conectar|Desconectar|Autoinicio|Registros|Android|Inicio:| Registro:|sí|no|espera|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
-    "Verbinden|Loskoppelen|Auto-openen|Logbestanden|Android|Auto:| Log:|aan|uit|wacht|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
-    "Ligar|Desligar|Início auto|Registos|Android|Início:| Registo:|sim|não|espera|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
-    "Połącz|Rozłącz|Autostart|Logi|Android|Autostart:| Logi:|wł.|wył.|czeka|awaria|brak HMI|brak USB|pauza\n";  /* pl */
+    "Verbinden|Trennen|Autostart|Protokolle|Autostart:| Protokoll:|ein|aus|wartet|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
+    "Connexion|Déconnexion|Ouverture auto|Journaux|Auto :| Journal :|oui|non|attente|plantage|HMI absent|USB absent|pause\n"   /* fr */
+    "Collega|Scollega|Avvio automatico|Registri|Avvio:| Registro:|sì|no|attesa|errore|HMI assente|USB assente|pausa\n"   /* it */
+    "Conectar|Desconectar|Autoinicio|Registros|Inicio:| Registro:|sí|no|espera|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
+    "Verbinden|Loskoppelen|Auto-openen|Logbestanden|Auto:| Log:|aan|uit|wacht|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
+    "Ligar|Desligar|Início auto|Registos|Início:| Registo:|sim|não|espera|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
+    "Połącz|Rozłącz|Autostart|Logi|Autostart:| Logi:|wł.|wył.|czeka|awaria|brak HMI|brak USB|pauza\n";  /* pl */
 
 /* Appends word (CPL_W_*) in lang to out (at most cap - 1 bytes in all); returns the new length. */
 static unsigned cpl_word_put(char *out, unsigned len, unsigned cap, int word, int lang) {
@@ -175,6 +175,7 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_AND_SERVER, "Android-Bild nicht gestartet|L'écran Android n'a pas démarré|Schermo Android non avviato|La pantalla Android no arrancó|Android-scherm startte niet|O ecrã Android não arrancou|Ekran Android nie wystartował"},
     {CPL_MSG_AND_FORMAT, "Telefonvideo nicht unterstützt|Vidéo du téléphone non prise en charge|Video del telefono non supportato|Vídeo del teléfono no admitido|Telefoonvideo niet ondersteund|Vídeo do telefone não suportado|Nieobsługiwane wideo telefonu"},
     {CPL_MSG_AND_LOST, "Android-Verbindung verloren|Connexion Android perdue|Connessione Android persa|Se perdió la conexión Android|Android-verbinding verbroken|Ligação Android perdida|Utracono połączenie z Androidem"},
+    {CPL_MSG_AA_BUSY, "Zuerst Android Auto trennen|Déconnectez d'abord Android Auto|Scollegare prima Android Auto|Desconecte antes Android Auto|Koppel eerst Android Auto los|Desligue primeiro o Android Auto|Najpierw rozłącz Android Auto"},
     {CPL_MSG_AND_BUSY, "Zuerst Trennen drücken|Appuyez d'abord sur Déconnexion|Premere prima Scollega|Pulse antes Desconectar|Druk eerst op Loskoppelen|Prima primeiro Desligar|Najpierw naciśnij Rozłącz"},
     /* why a session ended */
     {CPL_MSG_RESULT_NO_DSP_ROUTE, "DSP-Route fehlt|Route DSP absente|Percorso DSP assente|Falta la ruta DSP|DSP-route ontbreekt|Falta a rota DSP|Nie ma trasy DSP"},

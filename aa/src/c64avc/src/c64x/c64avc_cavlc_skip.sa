@@ -1,0 +1,86 @@
+; Packed QDMA staging -> contiguous Y (16 lines), UV (8 lines) in L2.
+; Each iteration copies 64 bytes. wide = chunks per line minus one (0, 1, 2).
+; Both buffers are 8-byte aligned. dec_skip_strip checks the row layout.
+        .def _cv_copy_skip_c64x
+_cv_copy_skip_c64x: .cproc dst, src, wide
+        .reg count, more, step, stride, remaining, offset
+        .reg a1h:a1l, a2h:a2l, a3h:a3l, a4h:a4l
+        .reg a5h:a5l, a6h:a6l, a7h:a7l, a8h:a8l
+        .no_mdep
+        mvk 24, count
+        mpy count, wide, offset
+        add count, offset, count
+        shl wide, 6, offset
+        mvk 1280, stride
+        sub stride, offset, stride
+        mv wide, remaining
+cv_strip_loop: .trip 24,72,24
+        lddw *src[0], a1h:a1l
+        lddw *src[1], a2h:a2l
+        lddw *src[2], a3h:a3l
+        lddw *src[3], a4h:a4l
+        lddw *src[4], a5h:a5l
+        lddw *src[5], a6h:a6l
+        lddw *src[6], a7h:a7l
+        lddw *src[7], a8h:a8l
+        stdw a1h:a1l, *dst[0]
+        stdw a2h:a2l, *dst[1]
+        stdw a3h:a3l, *dst[2]
+        stdw a4h:a4l, *dst[3]
+        stdw a5h:a5l, *dst[4]
+        stdw a6h:a6l, *dst[5]
+        stdw a7h:a7l, *dst[6]
+        stdw a8h:a8l, *dst[7]
+        mvk 64, step
+        add src, step, src
+  [!remaining] mv stride, step
+        sub remaining, 1, offset
+  [!remaining] mv wide, offset
+        mv offset, remaining
+        add dst, step, dst
+        sub count, 1, count
+        cmpgt count, 0, more
+  [more] b cv_strip_loop
+        .return
+        .endproc
+
+; Duplicate the first zero-motion skip's neighbour and deblock records.
+; Only five doublewords can be nonzero. The slot repeats in both halves.
+        .def _cv_skip_edges_c64x
+_cv_skip_edges_c64x: .cproc top, dbk, count
+        .reg topstep, dbkstep, more, zh:zl
+        .reg rh:rl, ih:il, fh:fl, sh:sl, qh:ql
+        lddw *top[2], rh:rl
+        lddw *top[4], ih:il
+        lddw *top[5], fh:fl
+        lddw *dbk[8], sh:sl
+        lddw *dbk[10], qh:ql
+        zero zh
+        zero zl
+        mvk 48, topstep
+        mvk 88, dbkstep
+cv_edges_loop: .trip 3,11
+        add top, topstep, top
+        add dbk, dbkstep, dbk
+        stdw zh:zl, *top[0]
+        stdw zh:zl, *top[1]
+        stdw rh:rl, *top[2]
+        stdw zh:zl, *top[3]
+        stdw ih:il, *top[4]
+        stdw fh:fl, *top[5]
+        stdw zh:zl, *dbk[0]
+        stdw zh:zl, *dbk[1]
+        stdw zh:zl, *dbk[2]
+        stdw zh:zl, *dbk[3]
+        stdw zh:zl, *dbk[4]
+        stdw zh:zl, *dbk[5]
+        stdw zh:zl, *dbk[6]
+        stdw zh:zl, *dbk[7]
+        stdw sh:sl, *dbk[8]
+        stdw sh:sl, *dbk[9]
+        stdw qh:ql, *dbk[10]
+        sub count, 1, count
+        cmpgt count, 0, more
+  [more] b cv_edges_loop
+        .return
+        .endproc

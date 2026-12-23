@@ -4,7 +4,6 @@
     <actions>
       <hmiAction id="3" target="10" />
       <raAction id="181" />
-      <raAction id="185" />
       <raAction id="187" />
       <raAction id="189" />
       <hmiAction id="203" target="210" />
@@ -13,11 +12,12 @@
       <raAction id="191" />
     </actions>
     <models>
-      <raDataModel id="182" />
+      <raBoolModel id="246" value="FALSE" />
+      <raBoolModel id="247" value="FALSE" />
+      <raBoolModel id="248" value="FALSE" />
       <raDataModel id="186" />
       <raDataModel id="240" />
       <raDataModel id="241" />
-      <raDataModel id="242" />
       <raDataModel id="243" />
       <raDataModel id="244" />
       <raDataModel id="245" />
@@ -29,11 +29,10 @@
         <components>
           <button id="11" action="181" text="Connect" model="240" />
           <button id="15" action="187" text="Disconnect" model="241" />
-          <button id="12" action="185" text="Zoom Mode" model="242" />
-          <button id="16" action="189" text="Switch Audio" model="243" />
-          <button id="14" action="204" text="Logging" model="244" />
-          <button id="17" action="191" text="Autoconnect" model="245" />
-          <label id="13" text="Screen: " model="186" />
+          <radiobutton id="16" action="189" text="AA Audio" model="246" textModel="243" />
+          <radiobutton id="14" action="204" text="Logging" model="247" textModel="244" />
+          <radiobutton id="17" action="191" text="Autoconnect" model="248" textModel="245" />
+          <label id="13" text="" model="186" />
         </components>
       </hmiState>
       <terminalUI id="210" action="211" text="Auto">

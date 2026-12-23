@@ -1,0 +1,47 @@
+--- a/decoder/ih264d_parse_cavlc.c
++++ b/decoder/ih264d_parse_cavlc.c
+@@ -1,2 +1,13 @@
+-    FIND_ONE_IN_STREAM_32(u4_ldz, u4_bitstream_offset, pu4_bitstrm_buf);
+-    NEXTBITS(u4_index, u4_bitstream_offset, pu4_bitstrm_buf, 3);
++    {
++        /* One window for both the coeff_token prefix and the 3-bit table key.
++           CLZ maps to LMBD on C64x. Preserve the old cross-window path for
++           malformed prefixes rather than shifting by 32. */
++        UWORD32 win;
++        NEXTBITS_32(win, u4_bitstream_offset, pu4_bitstrm_buf);
++        u4_ldz = CLZ(win);
++        u4_bitstream_offset += u4_ldz + 1;
++        if (u4_ldz <= 28)
++            u4_index = (win >> (28 - u4_ldz)) & 7;
++        else
++            NEXTBITS(u4_index, u4_bitstream_offset, pu4_bitstrm_buf, 3);
++    }
+@@ -1,14 +1,16 @@
+-            NEXTBITS(u4_code, u4_bitstream_offset, pu4_bitstrm_buf, 3);
+-
+-            if(u4_code != 0)
+-            {
+-                FLUSHBITS(u4_bitstream_offset, 3);
+-                u4_run = (7 - u4_code);
+-            }
+-            else
+-            {
+-
+-                FIND_ONE_IN_STREAM_LEN(u4_code, u4_bitstream_offset,
+-                                       pu4_bitstrm_buf, 11);
+-                u4_run = (4 + u4_code);
+-            }
++            /* run_before with >6 zeros: the short code and the unary
++               extension both fit into this same lookahead. */
++            NEXTBITS_32(u4_code, u4_bitstream_offset, pu4_bitstrm_buf);
++            if (u4_code >> 29)
++            {
++                FLUSHBITS(u4_bitstream_offset, 3);
++                u4_run = 7 - (u4_code >> 29);
++            }
++            else
++            {
++                UWORD32 z = CLZ(u4_code);
++                u4_bitstream_offset += MIN(z + 1, 11);
++                u4_run = 4 + MIN(z, 11);
++            }

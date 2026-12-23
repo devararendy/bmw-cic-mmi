@@ -22,6 +22,10 @@
 
 #define MBEDTLS_AES_C
 #define MBEDTLS_GCM_C
+/* Use the mbedTLS single-block backend instead of generic cipher_update per block. */
+#define MBEDTLS_BLOCK_CIPHER_C
+/* Byte-wide GHASH, 3840 extra bytes per GCM context. */
+#define MBEDTLS_GCM_LARGE_TABLE
 #define MBEDTLS_CIPHER_C
 #define MBEDTLS_CIPHER_MODE_CBC
 #define MBEDTLS_CIPHER_PADDING_PKCS7
