@@ -309,21 +309,21 @@ static int page_back() {
 }
 /* The page in front again within the 1.5 s after the plugin page was opened is held back above. Car 2026-12-23: a quick
  * second BACK (or the release of the one that left the empty page) did that, and the page stayed, black, until the next
- * key. So it is looked at again: still in front 0.4 s later -> the plugin page after all. At most 4 times in a row
- * (each less than 3 s after the last one), should HmiMain itself insist on the page. */
+ * key. So it is looked at again: still in front 0.4 s later -> the plugin page after all. From the fifth time in a row
+ * (each less than 3 s after the last one) only 2 s later, should HmiMain itself insist on the page. The HMI tick has to
+ * run for it, also without a session (allinone5 in the car: after Disconnect nothing ticked and the page stayed black). */
 static long g_page_late_ms = 0, g_page_late_last = 0;
 static int g_page_late_n = 0;
 static void page_shown(int vis) {
     g_page_late_ms = 0;
-    if (vis == 1 && !page_back() && g_main_ms && !g_live_disp) g_page_late_ms = mono_ms();
+    if (vis == 1 && !page_back() && g_main_ms && !g_live_disp) { g_page_late_ms = mono_ms(); auto_request(0); }
 }
 static void page_late_tick() {
     long now = mono_ms();
-    if (!g_page_late_ms || (unsigned long)(now - g_page_late_ms) < 400UL) return;
-    g_page_late_ms = 0;
+    if (!g_page_late_ms) return;
     if (!g_page_late_last || (unsigned long)(now - g_page_late_last) > 3000UL) g_page_late_n = 0;
-    g_page_late_last = now;
-    if (++g_page_late_n > 4) { alog("empty AA page: comes back by itself, left"); return; }
+    if ((unsigned long)(now - g_page_late_ms) < (g_page_late_n < 4 ? 400UL : 2000UL)) return;
+    g_page_late_ms = 0; g_page_late_last = now; ++g_page_late_n;
     g_main_ms = 0;
     page_back();
 }
@@ -1653,6 +1653,7 @@ static void* aux_thread(void*) {
 static unsigned long g_auto_mtx[16];
 static int g_auto_ready = 0, g_auto_shutdown = 1, g_auto_worker = 0, g_auto_joinable = 0, g_auto_tid = 0;
 static int g_auto_command = 0, g_auto_need_tick = 0, g_auto_abort = 0;
+static int g_auto_again = 0;             /* a tick asked for while the worker ran: it may just be ending */
 static char g_auto_text[160];
 static AutoPlayer g_auto_player;
 static int auto_is_shutdown() {
@@ -1728,7 +1729,7 @@ static void auto_tick(bmw::PluginApp* app) {
     pthread_mutex_lock(g_auto_mtx);
     /* Also keep ticking while the camera view is on (cam_tick() watches it) and while a
        park / unpark is pending. MENU parks in the focus handler itself (key_dispatch). */
-    g_auto_need_tick = !g_auto_abort && (g_auto_player.active() || g_cam_view || g_main_pending || g_park_want != g_parked || g_park_drop);
+    g_auto_need_tick = !g_auto_abort && (g_auto_player.active() || g_cam_view || g_main_pending || g_park_want != g_parked || g_park_drop || g_page_late_ms);
     pthread_mutex_unlock(g_auto_mtx);
 }
 static void* auto_worker(void*) {
@@ -1750,7 +1751,7 @@ static void* auto_worker(void*) {
         }
         if (finish) {
             pthread_mutex_lock(g_auto_mtx);
-            if (!g_auto_shutdown && g_auto_command) { g_auto_abort = 0; g_auto_need_tick = 1; waiting = 0; queue_failed = 0; }
+            if (!g_auto_shutdown && (g_auto_command || g_auto_again)) { g_auto_again = 0; g_auto_abort = 0; g_auto_need_tick = 1; waiting = 0; queue_failed = 0; }
             else { g_auto_worker = 0; pthread_mutex_unlock(g_auto_mtx); return 0; }
             pthread_mutex_unlock(g_auto_mtx);
         } else nanosleep(&pause, 0);
@@ -1763,11 +1764,12 @@ static void auto_request(int command) {
     pthread_mutex_lock(g_auto_mtx);
     if (g_auto_worker) {
         if (command == 4) { g_auto_command = 4; g_auto_abort = 0; }
+        else if (!command) g_auto_again = 1;
         pthread_mutex_unlock(g_auto_mtx);
         return;
     }
     if (g_auto_joinable) { previous = g_auto_tid; g_auto_joinable = 0; }
-    g_auto_worker = 1; g_auto_command = command; g_auto_need_tick = 1; g_auto_abort = 0;
+    g_auto_worker = 1; g_auto_command = command; g_auto_need_tick = 1; g_auto_abort = 0; g_auto_again = 0;
     pthread_mutex_unlock(g_auto_mtx);
     if (previous) pthread_join(previous, 0);
     pthread_mutex_lock(g_auto_mtx);
@@ -1781,7 +1783,7 @@ static void auto_runtime_init() {
     if (!g_iba_queue_ready) g_iba_queue_ready = pthread_mutex_init(g_iba_queue_mtx, 0) == 0;
     if (!g_auto_ready || !g_iba_queue_ready) return;
     pthread_mutex_lock(g_iba_queue_mtx); g_deferred = 0; ++g_iba_epoch; if (!g_iba_epoch) ++g_iba_epoch; pthread_mutex_unlock(g_iba_queue_mtx);
-    pthread_mutex_lock(g_auto_mtx); g_auto_shutdown = 0; g_auto_worker = 0; g_auto_command = 0; g_auto_need_tick = 0; g_auto_abort = 0; g_auto_text[0] = 0; pthread_mutex_unlock(g_auto_mtx);
+    pthread_mutex_lock(g_auto_mtx); g_auto_shutdown = 0; g_auto_worker = 0; g_auto_command = 0; g_auto_need_tick = 0; g_auto_abort = 0; g_auto_again = 0; g_auto_text[0] = 0; pthread_mutex_unlock(g_auto_mtx);
     g_auto_player.reset();
 }
 static void auto_runtime_shutdown() {

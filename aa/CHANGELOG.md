@@ -8,7 +8,7 @@
 - MENU during the PDC / camera view no longer loops between the menu and Android Auto.
 - Android Auto started during the PDC / camera view: its page is opened again after it.
 - A second BACK soon after the first (within 1.5 s) left the black page there until the next key: it is looked at
-  again after 0.4 s. BACK still ends on the plugin page, tilting the iDrive to the left leaves it (`test_empty_page.py`).
+  again after 0.4 s, also after Disconnect (in the car the first version of this did nothing then). BACK still ends on the plugin page, tilting the iDrive to the left leaves it (`test_empty_page.py`).
 
 Known: light blocks near the bottom edge while something scrolls there (the keyboard's letters). Upstream's b40642c
 fixes it in the DSP decoder, which needs TI's C6000 compiler 7.4.24 to build; it is in release/1.1.4.
