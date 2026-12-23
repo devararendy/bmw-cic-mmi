@@ -14,6 +14,7 @@
 #ifndef CPL_HMI_HOST_TEST
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
+#include "cpl_android_api.h"
 #ifdef __QNX__
 extern "C" {
 int open(const char*, int, ...);
@@ -212,7 +213,10 @@ static void clog_val(const char* tag, int value) {
 
 /* ---------------- host shim bridge (CPPlugin.so) ---------------- */
 static cpl_hmi_host g_host;
-static void* g_app = 0;
+static void* g_app = 0;      /* whose page a session opens and whose status line it writes: CarPlay's (g_host.app) or g_and_app */
+static void* g_and_app = 0;  /* the entry "Android Screen" (CPAndroid.so), once its page was opened */
+/* CarPlay's page, model and event ids; the other entry's are these + CPL_ANDROID_IDS. */
+static unsigned page_id(void* a, unsigned id) { return a && a == g_and_app ? id + CPL_ANDROID_IDS : id; }
 static int g_hmi_tid = -1;
 
 /* ---------------- page language (cpl_i18n.h) ---------------- */
@@ -262,7 +266,7 @@ static void ui_send(void* a, unsigned m, const char* v, int remember) {
     if (!a || !g_host.ui) return;
     if (!v) v = "";
     if (m == MODEL_STATUS && remember) status_remember(v);
-    if (m != MODEL_STATUS || g_lang == CPL_LANG_EN) { g_host.ui(a, m, v); return; }
+    if (m != MODEL_STATUS || g_lang == CPL_LANG_EN) { g_host.ui(a, page_id(a, m), v); return; }
     char line[sizeof g_ui_status], part[200], out[640];
     copy_str(line, v, sizeof line);
     unsigned n = 0;
@@ -278,10 +282,10 @@ static void ui_send(void* a, unsigned m, const char* v, int remember) {
         p = sep + 3;
     }
     out[n] = 0;
-    g_host.ui(a, m, out);
+    g_host.ui(a, page_id(a, m), out);
 }
 static void ui(void* a, unsigned m, const char* v) { ui_send(a, m, v, 1); }
-static inline void host_trigger(void* a, unsigned e) { if (a && g_host.trigger_event) g_host.trigger_event(a, e); }
+static inline void host_trigger(void* a, unsigned e) { if (a && g_host.trigger_event) g_host.trigger_event(a, page_id(a, e)); }
 static inline void location_activate(void* a) { if (a && g_host.location_activate) g_host.location_activate(a); }
 static int spawn(void* (*fn)(void*)) {
     int tid = 0;
@@ -2314,7 +2318,7 @@ static void auto_tick(void* app) {
     int command = g_auto_command; g_auto_command = 0; int abort = g_auto_abort;
     int jobs = g_hmi_jobs; g_hmi_jobs = 0;
     pthread_mutex_unlock(g_auto_mtx);
-    if (jobs & JOB_CONNECT_AUTO) do_connect(app, 1);
+    if (jobs & JOB_CONNECT_AUTO) { do_connect(g_host.app, 1); app = g_app; }
     if ((jobs & JOB_CIC_HOME) && g_live_disp && !g_cam) tui_go_cic_home("mfl -> CIC Home");
     if (jobs & JOB_SRC_APP) src_app_job();
     if (jobs & JOB_SRC_BACK) src_back_job();
@@ -2899,7 +2903,7 @@ static int do_connect(void* app, int automatic, int android) {
     }
     if (automatic && !g_ao_running) return 0;   /* given up meanwhile (ao_cancel) */
     if (automatic && g_bye) { ao_cancel("auto-open: Disconnect pressed before Connect ran"); return 0; }
-    location_activate(app);
+    if (!android) location_activate(app);
     if (g_cp_polling) {             /* running in the background -> bring it back */
         if (automatic) { ao_cancel("auto-open: session already running"); return 0; }
         src_away_clear();
@@ -2941,6 +2945,7 @@ static int do_connect(void* app, int automatic, int android) {
         return 0;
     }
     g_and_session = android;   /* before keys_install: the buttons differ */
+    g_app = app;
     keys_install();
     g_tilt_key = 0;   /* a new receiver: nothing is held there */
     tui_keys_release("new connect");
@@ -2961,6 +2966,7 @@ static int do_connect(void* app, int automatic, int android) {
 /* The settings line, short because the page cuts it off: "Auto:on Log:on" = auto-open, logging. Every setting is always shown
  * (drive.txt, set from the stick, is intentionally omitted). Refreshed when the page opens, on Connect and after every button press. */
 static void status_line(void* app) {
+    if (app == g_and_app) app = g_host.app;   /* only CarPlay's page has the line */
     /* AO_*: starting, on, off, crash during an auto start, HmiMain not supported, no USB watch, paused (starts failed) */
     static const unsigned char kAuto[7] = {CPL_W_WAIT, CPL_W_ON, CPL_W_OFF, CPL_W_CRASH, CPL_W_NO_HMI, CPL_W_NO_USB, CPL_W_PAUSE};
     int s = g_ao_state;
@@ -4993,7 +4999,7 @@ static int other_session(void* app, int android) {
     int running = g_cp_polling || (g_cp_busy && g_cp_busy());
     if (!running || g_and_session == android) return 0;
     ui(app, MODEL_STATUS, CPL_MSG_AND_BUSY);
-    clog(android ? "Android pressed while CarPlay runs" : "Connect pressed while Android runs");
+    clog(android ? "Android Screen: Connect pressed while CarPlay runs" : "Connect pressed while Android runs");
     return 1;
 }
 static void hmi_on_connect(void* app) {
@@ -5028,13 +5034,17 @@ static void hmi_on_logs(void* app, int on) {
 static void hmi_on_page_open(void* app) {
     status_line(app);
 }
+/* Of CarPlay's own page: nothing while the running (or last) session is the other entry's. */
 static void hmi_on_keys(const unsigned* values, unsigned valid) {
+    if (g_app != g_host.app) return;
     key_event(0, values, valid);
 }
 static void hmi_on_focus(int gained, int has_val) {
+    if (g_app != g_host.app) return;
     focus_event(gained, has_val);
 }
 static void hmi_on_visible(int vis) {
+    if (g_app != g_host.app) return;
     visible_event(vis);
 }
 static void hmi_destroy() {
@@ -5128,6 +5138,36 @@ extern "C" const cpl_hmi_ops* cicplay_hmi_bind(const cpl_hmi_host* host) {
     return &kHmiOps;
 }
 
+/* ---------------- the entry "Android Screen" (CPAndroid.so, cpl_android_api.h) ---------------- */
+static void and_buttons() {
+    if (!g_and_app) return;
+    for (int i = 0; i < 2; ++i) {   /* Connect, Disconnect */
+        char b[64];
+        b[cpl_word_put(b, 0, sizeof b, CPL_W_BTN_CONNECT + i, g_lang)] = 0;
+        g_host.ui(g_and_app, page_id(g_and_app, 440 + i), b);
+    }
+}
+static void and_page_open(void* app) { g_and_app = app; and_buttons(); }
+/* cicplay.c's android_worker. As CarPlay's Connect otherwise: pressed again, it brings the picture back. */
+static void and_connect(void* app) {
+    if (other_session(app, 1)) return;
+    if (!g_cp_polling && !file_exists(CPL_SCRCPY_SERVER)) { ui(app, MODEL_STATUS, CPL_MSG_AND_NO_SERVER); return; }
+    do_connect(app, 0, 1);
+}
+static int and_page() { return g_and_app && g_app == g_and_app; }
+static void and_keys(const unsigned* values, unsigned valid) { if (and_page()) key_event(0, values, valid); }
+static void and_focus(int gained, int has_val) { if (and_page()) focus_event(gained, has_val); }
+static void and_visible(int vis) { if (and_page()) visible_event(vis); }
+static void and_gone(void* app) {
+    if (app != g_and_app) return;
+    if (g_app == app) g_app = g_host.app;
+    g_and_app = 0;
+}
+static const cpl_android_ops_t kAndroidOps = {
+    CPL_ANDROID_API_VERSION, &and_page_open, &and_connect, &hmi_on_disconnect, &and_keys, &and_focus, &and_visible, &and_gone
+};
+extern "C" const cpl_android_ops_t* cicplay_android_ops(void) { return g_host.app ? &kAndroidOps : 0; }
+
 /* Optional exports, found by CPPlugin.so with dlsym (with an older CPPlugin.so they are just not called). */
 
 /* The CIC's mmi.language number. On a change the settings line and the newest status line go out again. */
@@ -5136,6 +5176,7 @@ extern "C" void cicplay_hmi_lang(int cic_lang) {
     if (lang == g_lang) return;
     g_lang = lang;
     clog_val("texts: page language (0 en, 1 de, 2 fr, 3 it, 4 es, 5 nl, 6 pt, 7 pl)", lang);
+    and_buttons();
     void* app = g_app;
     if (!app || !g_ui_mtx_ready) return;
     status_line(app);
@@ -5149,13 +5190,4 @@ extern "C" void cicplay_hmi_lang(int cic_lang) {
 extern "C" void cicplay_hmi_status(void* app, const char* en) {
     if (app) ui(app, MODEL_STATUS, en);
     else status_remember(en);
-}
-
-/* The Android button (cicplay.c's android_worker). As Connect otherwise: pressed again, it brings the picture back;
- * Disconnect ends it. */
-extern "C" void cicplay_hmi_android(void* app) {
-    status_line(app);
-    if (other_session(app, 1)) return;
-    if (!g_cp_polling && !file_exists(CPL_SCRCPY_SERVER)) { ui(app, MODEL_STATUS, CPL_MSG_AND_NO_SERVER); return; }
-    do_connect(app, 0, 1);
 }

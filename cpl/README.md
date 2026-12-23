@@ -101,7 +101,7 @@ If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_h
 
 ## Android screen (`CPLSET/android.txt`)
 
-Experimental; tried in one car (E84) with a Redmi Note 8 (Android 15) and a Galaxy S25 Edge (Android 17). The **Android** button on the CarPlay page shows an Android phone's screen with its
+Experimental; tried in one car (E84) with a Redmi Note 8 (Android 15) and a Galaxy S25 Edge (Android 17). The Multimedia entry **Android Screen** shows an Android phone's screen with its
 sound, over the glovebox USB port, and the iDrive controller operates it. The phone runs the server part of
 [scrcpy](https://github.com/Genymobile/scrcpy) 5.1 (`CPL/scrcpy-server` on the stick); nothing is installed on it. It needs
 Android 11 or later for the sound, 10 or later for the car's own display.
@@ -120,7 +120,11 @@ Android 11 or later for the sound, 10 or later for the car's own display.
   locked, its session keeps the car's display on.
 - Protected video (Netflix and others) stays black. **Do not watch video or operate apps while driving.**
 
-Without a press of the button none of its code runs. It is removed with CarPlay.
+The entry is a plugin of its own, `CPAndroid.so` (5 KB of flash, `Plugins/CPA`), with only the page, its two buttons and its
+keys. The session runs in CarPlay's `libcicplay.so`, which `CPPlugin.so` loads for it (`src/plugin/cpl_android_api.h`), so
+CarPlay has to be installed; its MFi identity does not. Disconnect on either page ends the running session. Without a
+press of Connect no session code runs. It is removed with CarPlay by this fork's menu and recovery stick; after upstream's
+uninstaller the entry stays, without a function, until one of those is used. Test: `python3 tests/android_entry/run.py`.
 
 ## Languages
 

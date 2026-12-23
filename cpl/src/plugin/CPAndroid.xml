@@ -1,0 +1,35 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- IDs must match CPAndroid.cpp: CPPlugin.xml's + 100 (cpl_android_api.h). -->
+<pluginApps>
+  <pluginApp applicationType="Multimedia" applicationWeight="0" text="Android Screen">
+    <actions>
+      <hmiAction id="513" target="120" />
+      <raAction id="481" />
+      <raAction id="487" />
+      <hmiAction id="503" target="510" />
+      <raAction id="511" />
+    </actions>
+    <models>
+      <raDataModel id="482" />
+      <raDataModel id="540" />
+      <raDataModel id="541" />
+    </models>
+    <hmiStates>
+      <hmiState id="120" text="Android Screen">
+        <components>
+          <button id="121" action="481" text="Connect" model="540" />
+          <button id="122" action="487" text="Disconnect" model="541" />
+          <label id="123" text="" model="482" />
+        </components>
+      </hmiState>
+      <terminalUI id="510" action="511" text="Android Screen">
+        <properties><property id="26" value="2,0,8" /></properties>
+        <components />
+      </terminalUI>
+    </hmiStates>
+    <events>
+      <actionEvent id="502" action="503" />
+      <actionEvent id="506" action="513" />
+    </events>
+  </pluginApp>
+</pluginApps>

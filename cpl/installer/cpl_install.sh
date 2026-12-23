@@ -8,6 +8,7 @@
 #   HDD   /mnt/hbdebug/cpl         : cicaalive, dspload, h264blob.bin and dvd_dm642_cpl.bin (cpl_dsp below)
 #   flash Plugins/CPL              : CPPlugin.so .xml .manifest
 #   alt   /mnt/hbuser/*/ro/Plugins/CPL (if present): CPPlugin.xml .manifest
+#   flash Plugins/CPA (and alt)    : CPAndroid.so .xml .manifest, the menu entry Android Screen (cpl_android below)
 #   logs  /mnt/hbdebug/cpl/logs/*  -> stick CPLOGS/<n>/ (then deleted from the CIC), with sloginfo and a
 #         copy of /mnt/hbdebug/core (cpl_logs below)
 #   HDD   /mnt/hbdebug/cpl/<switch> : the files of $USB/CPLSET/ named in CPL_SWITCHES (below), as the stick says:
@@ -146,7 +147,7 @@ cpl_install() {
     cpl_dsp || return 1
     prog "50 COPYING FILES"
     inst "$CPAY/libcicplay.so" "$CDIR/libcicplay.so" 644 || return 1
-    # scrcpy's server, for the Android button only: CarPlay goes on without it.
+    # scrcpy's server, for Android Screen only: CarPlay goes on without it.
     if [ -f "$CPAY/scrcpy-server" ]; then
         inst "$CPAY/scrcpy-server" "$CDIR/scrcpy-server" 644 || echo "SCRCPY_SERVER_FAILED"
     fi
@@ -239,7 +240,60 @@ cpl_install() {
         }
         for S in xml manifest; do inst "$CPAY/CPPlugin.$S" "$ALT/CPL/CPPlugin.$S" 644; done
     done
-    ls -l "$CTARGET" "$CDIR"
+    prog "90 INSTALLING ANDROID SCREEN"
+    cpl_android || echo "CPL_ANDROID_FAILED (no Android Screen entry; CarPlay is not affected)"
+    ls -l "$CTARGET" "$PLUG/CPA" "$CDIR"
+    return 0
+}
+
+# The menu entry Android Screen (CPAndroid), after CarPlay's plugin, which runs it. HmiMain finds an entry by its manifest:
+# that one is written last and removed first, so it never names a library that is not whole. Not on the stick, or a
+# write that fails: the entry is removed.
+cpl_android() {
+    ATARGET="$PLUG/CPA"
+    AON=1
+    for S in so xml manifest; do [ -f "$CPAY/CPAndroid.$S" ] || AON=0; done
+    ASAME=1
+    if [ "$AON" = 1 ]; then
+        for S in so xml manifest; do "$V" verify "$ATARGET/CPAndroid.$S" "$CPAY/CPAndroid.$S" || ASAME=0; done
+    elif [ -d "$ATARGET" ]; then
+        ASAME=0
+    fi
+    AOK=1
+    if [ "$ASAME" = 0 ]; then
+        flush
+        mount -uw /mnt/EFS_RO || mount -u -w /dev/fs0p3 /mnt/EFS_RO || {
+            echo CPL_ANDROID_REMOUNT_RW_FAIL_NO_CHANGE
+            return 1
+        }
+        CHANGED=1
+        rm -f "$ATARGET/CPAndroid.manifest"
+        if [ "$AON" = 1 ]; then
+            mkdir -p "$ATARGET" || AOK=0
+            for S in so xml manifest; do
+                [ "$AOK" = 1 ] || break
+                cp "$CPAY/CPAndroid.$S" "$ATARGET/CPAndroid.$S" && chmod 555 "$ATARGET/CPAndroid.$S" && flush && "$V" verify "$ATARGET/CPAndroid.$S" "$CPAY/CPAndroid.$S" || AOK=0
+            done
+        fi
+        if [ "$AON" = 0 ] || [ "$AOK" = 0 ]; then
+            rm -f "$ATARGET/CPAndroid.manifest" "$ATARGET/CPAndroid.xml" "$ATARGET/CPAndroid.so"
+            rm -Rf "$ATARGET"
+        fi
+        flush
+        mount -ur /mnt/EFS_RO || mount -u -r /dev/fs0p3 /mnt/EFS_RO
+        flush
+    fi
+    for ALT in /mnt/hbuser/*/ro/Plugins; do
+        [ -d "$ALT" ] || continue
+        if [ "$AON" = 1 ] && [ "$AOK" = 1 ] && { [ -d "$ALT/CPA" ] || mkdir "$ALT/CPA"; }; then
+            for S in xml manifest; do inst "$CPAY/CPAndroid.$S" "$ALT/CPA/CPAndroid.$S" 644; done
+        elif [ -d "$ALT/CPA" ]; then
+            rm -Rf "$ALT/CPA"
+        fi
+    done
+    [ "$AOK" = 1 ] || return 1
+    [ "$AON" = 0 ] && echo CPL_ANDROID_NOT_ON_STICK && return 0
+    [ "$ASAME" = 1 ] && echo CPL_ANDROID_SAME || echo CPL_ANDROID_INSTALLED
     return 0
 }
 

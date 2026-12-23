@@ -32,7 +32,7 @@ INSTALL
 
 ANDROID SCREEN
 Phone: Android 11 or later, Developer options > USB debugging on. Connect it to the glove box port, unlocked, then
-Multimedia > Apple CarPlay > Android, and accept "Allow USB debugging" on the phone. Use your own phone only.
+Multimedia > Android Screen > Connect, and accept "Allow USB debugging" on the phone. Use your own phone only.
 Settings: CPLSET/android.txt, then Update CarPlay again. Do not watch video or operate apps while driving.
 
 UNINSTALL
@@ -52,7 +52,7 @@ if [ -n "${AA_ZIP:-}" ]; then
   cat >> "$K/README.txt" <<E
 
 ANDROID AUTO (AAPlugin 1.1.3, https://github.com/josemalm32/bmw-cic-androidauto, noncommercial licence)
-The menu offers Install both, Install CarPlay (with the Android screen) and Install Android Auto, and removes each alone.
+The menu offers Install both, Install CarPlay (with Android Screen) and Install Android Auto, and removes each alone.
 Android Auto is an entry of its own in Multimedia. Use one at a time: press Disconnect before you start another.
 Music and the steering-wheel skip keys: choose AA Audio on its page. In BT Audio (the default) music comes over Bluetooth.
 Right-hand drive: a file driver.txt with the word right in the root of the stick, before installing.

@@ -1,4 +1,4 @@
-# The Android button: an Android phone's screen and sound over USB (USB debugging has to be on).
+# Android Screen: an Android phone's screen and sound over USB (USB debugging has to be on).
 # One setting a line. Without this file, or for a line that is missing, the values below are used.
 
 # car: a display of its own for the car, 1280x480; phone: the phone's own screen as it is

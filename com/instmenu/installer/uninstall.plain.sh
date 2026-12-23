@@ -4,6 +4,7 @@
 #   flash /mnt/EFS_RO/Hmi/data/ro/Plugins/<CPL|AAP>
 #   alt   /mnt/hbuser/*/ro/Plugins/<CPL|AAP> (if present)
 #   HDD   /mnt/hbdebug/<cpl|aap>   (programs, settings, keys, pairing state)
+# cpl also removes the menu entry Android Screen (Plugins/CPA), first: CarPlay's plugin runs it.
 # The other plugin's files are never touched. The flash goes first: if the plugin cannot be removed there, the HDD
 # files it needs stay. Logs the launcher has not moved yet are copied to UNINSTALL/<cpl|aa>/ on the stick.
 #
@@ -14,7 +15,7 @@
 USB=/fs/usb0
 FLASH=/mnt/EFS_RO
 case "$1" in
-cpl) NAME=CARPLAY SUB=CPL HDD=/mnt/hbdebug/cpl ;;
+cpl) NAME=CARPLAY SUB="CPA CPL" HDD=/mnt/hbdebug/cpl ;;
 aa) NAME="ANDROID AUTO" SUB=AAP HDD=/mnt/hbdebug/aap ;;
 *)
     echo "UNINSTALL_USAGE cpl|aa"
@@ -64,22 +65,24 @@ for F in "$HDD"/logs/*; do
 done
 
 prog "20 REMOVING PLUGIN"
-T="$FLASH/Hmi/data/ro/Plugins/$SUB"
-if [ -d "$T" ]; then
-    flush
-    mount -uw "$FLASH" || mount -u -w /dev/fs0p3 "$FLASH" || fail 85 "FLASH NOT WRITABLE"
-    remove_dir "$T"
-    RC=$?
-    flush
-    mount -ur "$FLASH" || mount -u -r /dev/fs0p3 "$FLASH" || echo "REMOUNT_RO_FAIL (until the restart)"
-    flush
-    [ "$RC" = 0 ] || fail 86 "PLUGIN NOT REMOVED"
-else
-    echo "PLUGIN_NONE $T"
-fi
-for ALT in /mnt/hbuser/*/ro/Plugins/$SUB; do
-    [ -d "$ALT" ] || continue
-    remove_dir "$ALT" || fail 86 "PLUGIN COPY NOT REMOVED"
+for P in $SUB; do
+    T="$FLASH/Hmi/data/ro/Plugins/$P"
+    if [ -d "$T" ]; then
+        flush
+        mount -uw "$FLASH" || mount -u -w /dev/fs0p3 "$FLASH" || fail 85 "FLASH NOT WRITABLE"
+        remove_dir "$T"
+        RC=$?
+        flush
+        mount -ur "$FLASH" || mount -u -r /dev/fs0p3 "$FLASH" || echo "REMOUNT_RO_FAIL (until the restart)"
+        flush
+        [ "$RC" = 0 ] || fail 86 "PLUGIN NOT REMOVED"
+    else
+        echo "PLUGIN_NONE $T"
+    fi
+    for ALT in /mnt/hbuser/*/ro/Plugins/$P; do
+        [ -d "$ALT" ] || continue
+        remove_dir "$ALT" || fail 86 "PLUGIN COPY NOT REMOVED"
+    done
 done
 
 prog "60 REMOVING FILES"

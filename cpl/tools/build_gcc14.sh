@@ -62,10 +62,27 @@ def check_pages(f):
 
 
 b.compile_all = compile_all
+
+
+def build_android(t, out):
+    """CPAndroid.so, the menu entry Android Screen: with build.py's own function for CPPlugin.so (same flags, stubs, checks)."""
+    class One(b.Tool):
+        def run(self, tool, args, **k):
+            return super().run(tool, [str(x).replace('CPPlugin', 'CPAndroid') if 'CPPlugin' in str(x) else x for x in args], **k)
+    keep = b.check_no_imported_sfuncs
+    b.check_no_imported_sfuncs = lambda f: None   # it looks at the path it is given: checked below under the real name
+    try:
+        b.build_plugin(One(), out)
+    finally:
+        b.check_no_imported_sfuncs = keep
+    keep(out / 'CPAndroid.so')
+    return out / 'CPAndroid.so'
+
+
 t = b.Tool()
 only = os.environ.get('ONLY')
 for f in () if only else (
-          b.build_libcicplay(t, out, b.AA / 'third_party/mbedtls'), b.build_plugin(t, out), b.build_auxsrc(t, out),
+          b.build_libcicplay(t, out, b.AA / 'third_party/mbedtls'), b.build_plugin(t, out), build_android(t, out), b.build_auxsrc(t, out),
           b.build_cicaalive(t, out), b.build_dspload(t, out)):
     check_pages(f)
     print(f'{f.stat().st_size:9d}  {f}')

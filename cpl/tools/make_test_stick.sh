@@ -2,7 +2,7 @@
 # Two USB stick folders for testing binaries of build_gcc14.sh on a CIC that already has CarPlay:
 #   SCRCPY_SERVER=<scrcpy-server-v5.1> cpl/tools/make_test_stick.sh <unpacked cic_install-* release> [binaries, default cpl/out/gcc14-android] [out, default cpl/out]
 #   <out>/stick-recovery  removes CarPlay completely, no menu (the CIC runs it by itself)
-#   <out>/stick-test      the release's install-menu stick with our libcicplay.so, CPPlugin.so/.xml, install.sh,
+#   <out>/stick-test      the release's install-menu stick with our libcicplay.so, CPPlugin.so/.xml, CPAndroid.*, install.sh,
 #                         android.txt and scrcpy's server. The DSP decoder and the helper programs stay the release's.
 # The test stick carries no name, drive side, button, frame rate or auto-open setting and no MFi identity: the CIC keeps
 # its own. (nosvs.on is the exception: install.sh always removes it when it is not on the stick.)
@@ -24,6 +24,8 @@ cp "$CPL/LICENSE" "$R/LICENSE"
 mkdir "$K"; (cd "$REL" && tar -cf - --exclude .DS_Store .) | tar -xf - -C "$K"
 rm -f "$K"/CPLSET/{switches.list,maxfps.txt,name.txt,drive.txt,buttons.txt}
 cp "$BIN/libcicplay.so" "$BIN/CPPlugin.so" "$CPL/src/plugin/CPPlugin.xml" "$K/CPL/"
+cp "$BIN/CPAndroid.so" "$CPL"/src/plugin/CPAndroid.{xml,manifest} "$K/CPL/"   # the menu entry Android Screen
+tr -d '\r' < "$CPL/../com/instmenu/installer/uninstall.plain.sh" > "$K/INSTMENU/uninstall.sh"   # knows that entry
 cp "$CPL/installer/cpl_install.sh" "$K/CPL/install.sh"; cp "$CPL/stick/CPLSET/android.txt" "$K/CPLSET/"
 cp "$SCRCPY_SERVER" "$K/CPL/scrcpy-server"
 if [ -f "$BIN/instmenu" ]; then cp "$BIN/instmenu" "$K/INSTMENU/"; cp "$CPL/../com/instmenu/NOTICE.md" "$K/INSTMENU-NOTICE.md"; fi   # the menu with this fork's line and date
@@ -39,7 +41,6 @@ if [ -n "${AA_ZIP:-}" ]; then
   python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from encdec_sh import transform
 open(sys.argv[3], "wb").write(transform(open(sys.argv[2], "rb").read()))' "$CPL/../aa/tools" "$A/copie_scr.sh" "$K/INSTMENU/aa.sh"
   sed 's/@VERSION@/1.1.3/' "$CPL/../aa/installer/copie_scr.plain.sh" | cmp - "$K/INSTMENU/aa.sh"
-  tr -d '\r' < "$CPL/../com/instmenu/installer/uninstall.plain.sh" | cmp - "$K/INSTMENU/uninstall.sh"
   enc "$CPL/../com/instmenu/installer/recovery_all.plain.sh" "$R/copie_scr.sh"
   mkdir "$R/INSTMENU"; cp "$K/INSTMENU/uninstall.sh" "$R/INSTMENU/"; cp "$A"/AAPLUGIN-*.md "$R/"
 fi
