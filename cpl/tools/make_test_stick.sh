@@ -26,6 +26,7 @@ rm -f "$K"/CPLSET/{switches.list,maxfps.txt,name.txt,drive.txt,buttons.txt}
 cp "$BIN/libcicplay.so" "$BIN/CPPlugin.so" "$CPL/src/plugin/CPPlugin.xml" "$K/CPL/"
 cp "$CPL/installer/cpl_install.sh" "$K/CPL/install.sh"; cp "$CPL/stick/CPLSET/android.txt" "$K/CPLSET/"
 cp "$SCRCPY_SERVER" "$K/CPL/scrcpy-server"
+if [ -f "$BIN/instmenu" ]; then cp "$BIN/instmenu" "$K/INSTMENU/"; cp "$CPL/../com/instmenu/NOTICE.md" "$K/INSTMENU-NOTICE.md"; fi   # the menu with this fork's line and date
 { echo "CPL/scrcpy-server: the unchanged server of scrcpy v5.1, https://github.com/Genymobile/scrcpy"; echo "Copyright (C) 2018 Genymobile, (C) 2018-2026 Romain Vimont. Apache License 2.0:"; echo; awk "/Apache License/ {p = 1} p; /END OF TERMS/ {exit}" "$CPL/../aa/third_party/mbedtls/LICENSE"; } > "$K/SCRCPY-LICENSE.txt"
 echo "$(cat "$REL/VERSION")-${STICK_TAG:-test}" > "$K/VERSION"
 if [ -n "${AA_ZIP:-}" ]; then

@@ -20,7 +20,7 @@ Apple CarPlay and Android screen (scrcpy) for the BMW CIC HIGH - $V
 https://github.com/devararendy/bmw-cic-mmi  (based on https://github.com/wdijahah/bmw-cic-mmi)
 
 EXPERIMENTAL. The Android screen was tried in one car only (BMW E84, HmiMain 9283417A). At your own risk.
-The menu shows upstream's version number.
+The menu shows the date of this build; it is based on upstream's $(cat "$T/rel/VERSION").
 
 INSTALL
 1. Code the CIC: REMOTE_HMI = aktiv, SVS = aktiv.

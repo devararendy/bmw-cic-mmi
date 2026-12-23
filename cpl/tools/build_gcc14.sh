@@ -4,6 +4,7 @@
 # It gives cpl/tools/build.py the Momentics names it expects and calls its build functions; build.py is unchanged.
 # And Android Auto's HMI library aa/libaahmi.so (aa/src/plugin), with aa/tools/build.py's own function: make_test_stick.sh
 # and make_release.sh put it in place of release 1.1.3's, for the fixes taken from upstream's 1.1.4.
+# And the install menu instmenu (com/instmenu); it shows MENU_VERSION (default: today, YYYY.MM.DD). ONLY=aa or ONLY=menu: just that part.
 # Only the binaries: no USB stick is made (that also needs the DSP blobs and the icons).
 set -euo pipefail
 CPL=$(cd "$(dirname "$0")/.." && pwd); OUT=${1:-$CPL/out/gcc14}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
@@ -62,7 +63,8 @@ def check_pages(f):
 
 b.compile_all = compile_all
 t = b.Tool()
-for f in () if os.environ.get('ONLY') == 'aa' else (   # ONLY=aa: just Android Auto's part
+only = os.environ.get('ONLY')
+for f in () if only else (
           b.build_libcicplay(t, out, b.AA / 'third_party/mbedtls'), b.build_plugin(t, out), b.build_auxsrc(t, out),
           b.build_cicaalive(t, out), b.build_dspload(t, out)):
     check_pages(f)
@@ -73,6 +75,24 @@ a = importlib.util.module_from_spec(aa); aa.loader.exec_module(a)
 tmp = out / 'aa/build'; tmp.mkdir(parents=True, exist_ok=True)
 # Not in this toolchain's headers; the values are those in release 1.1.3's own libaahmi.so (its calls at 0x1186a, 0x11eaa).
 (tmp / 'compat.h').write_text('#define _NTO_TCTL_IO 1\n#define SCHED_FIFO 1\nint ThreadCtl(int, void *);\n')
+
+if only != 'aa':   # the install menu: an executable, libgf and the layer manager client are stubs of what the car has
+    import re, time
+    ver = os.environ.get('MENU_VERSION') or time.strftime('%Y.%m.%d')
+    if not re.fullmatch(r'\d{4}\.\d{1,2}\.\d{1,2}', ver):
+        raise SystemExit(f'MENU_VERSION {ver!r} is not a date YYYY.MM.DD')
+    m = out / 'menu'; m.mkdir(exist_ok=True); src = cpl.parent / 'com/instmenu/src'
+    code = (src / 'instmenu.c').read_text()
+    gf = a.stub_lib(t, m, 'libgf.so.1', set(re.findall(r'^extern .*?\b(gf_\w+)\(', code, re.M)))
+    lm = a.stub_lib(t, m, 'libproject_qnxapp_collect_srvlayermanager_client.so', set(re.findall(r'^extern .*?\b(lmgr\w+)\(', code, re.M)))
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall', '-fno-strict-aliasing', '-fwrapv',
+                              f'-DIM_VERSION="{ver}"', '-I' + str(src), '-I' + str(cpl / 'src/plugin'), '-c', src / 'instmenu.c', '-o', m / 'instmenu.o'])
+    f = out / 'instmenu'
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', m / 'instmenu.o', lm, gf, '-o', f]); t.run('ntosh-strip', [f]); check_pages(f)
+    print(f'{f.stat().st_size:9d}  {f}')
+if only == 'menu':
+    raise SystemExit
+
 class AaTool(a.Tool):
     def run(self, tool, args, quiet=False):
         pre = ['-include', tmp / 'compat.h'] if tool == 'ntosh-gcc-3.3.5' else []
