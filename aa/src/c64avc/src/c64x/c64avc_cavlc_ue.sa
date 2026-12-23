@@ -1,0 +1,40 @@
+; Unsigned Exp-Golomb (also used for se, te and me). A single unaligned
+; load covers 25 bits at every alignment, i.e. prefixes up to 12 zeros.
+; Keep the remaining bits in low. Retry long codes and the tail in C.
+        .def _cv_ue_c64x
+_cv_ue_c64x: .cproc state
+        .reg ptr, last, bits, pos, addr, off, word, z, len, shift
+        .reg tmp, pred, k32, result
+        ldw *state[3], ptr
+        ldw *state[4], last
+        ldw *state[2], bits
+        mvk -1, result
+        mvk 32, k32
+        sub last, ptr, tmp
+        cmplt tmp, 4, pred
+  [pred] b ue_exit
+        neg bits, pos
+        shr pos, 3, tmp
+        add ptr, tmp, addr
+        ldnw *addr, word
+        swap4 word, word
+        swap2 word, word
+        and pos, 7, off
+        shl word, off, word
+        lmbd 1, word, z
+        cmpgt z, 12, pred
+  [pred] b ue_exit
+        add z, z, len
+        add len, 1, len
+        sub k32, len, shift
+        shru word, shift, tmp
+        sub tmp, 1, result
+        shl word, len, word
+        sub shift, off, bits
+        add addr, 4, addr
+        stw word, *state[1]
+        stw bits, *state[2]
+        stw addr, *state[3]
+ue_exit:
+        .return result
+        .endproc

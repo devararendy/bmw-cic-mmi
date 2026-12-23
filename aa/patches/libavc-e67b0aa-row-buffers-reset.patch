@@ -1,0 +1,13 @@
+--- a/decoder/ih264d_process_pslice.c
++++ b/decoder/ih264d_process_pslice.c
+@@ -1,4 +1,10 @@
+         ps_dec->u4_num_mbs_prev_nmb = u1_num_mbs;
+ 
+         ps_dec->u4_pred_info_idx = 0;
+         ps_dec->u4_dma_buf_idx = 0;
++
++        /* AAPlugin DM642: every parsed MB is reconstructed now, so the parse buffers
++         * start again (they are sized for 2 MB rows, ih264d_utils.c) */
++        ps_dec->pv_parse_tu_coeff_data = ps_dec->pv_pic_tu_coeff_data;
++        ps_dec->pv_proc_tu_coeff_data = ps_dec->pv_pic_tu_coeff_data;
++        ps_dec->u4_pred_info_pkd_idx = 0;

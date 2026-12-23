@@ -1,0 +1,71 @@
+name: New HmiMain / DSP support
+description: The installer says the HmiMain build or the DSP image is unknown, or the plugin does not appear in the menu.
+labels: [support request]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the compatibility tables in the README first: your build may already be supported.
+
+        To add a new car we need its files:
+        * **DSP image:** the installer copies it to `AADUMP/` on the stick by itself.
+        * **HmiMain:** create an empty file `AAP/dumpflash` on the install stick and plug it in.
+          The installer copies the CIC flash to `AADUMP/fs0.img` (a few minutes, progress on screen).
+          Remove `AAP/dumpflash` afterwards.
+
+        Share the `AADUMP` files through a cloud link (they are too large for GitHub).
+
+  - type: input
+    id: car
+    attributes:
+      label: Car (model, year, country)
+      placeholder: "E91 LCI 320d, 2011, Germany"
+    validations:
+      required: true
+
+  - type: input
+    id: hmimain
+    attributes:
+      label: HmiMain build
+      description: From `AAINSTALL.TXT`, or the CIC's version screen (for example `B1009-500-1023AJ Build 100`).
+    validations:
+      required: true
+
+  - type: input
+    id: dsp
+    attributes:
+      label: DSP image size
+      description: From `AAINSTALL.TXT` (`unknown DSP image size ...`).
+      placeholder: "2356132"
+
+  - type: input
+    id: cic
+    attributes:
+      label: CIC software / I-level (if known)
+      placeholder: "C1A, E089-12-03-..."
+
+  - type: dropdown
+    id: coding
+    attributes:
+      label: REMOTE_HMI coding
+      options:
+        - aktiv
+        - nicht_aktiv
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: dump
+    attributes:
+      label: Link to the AADUMP files
+    validations:
+      required: true
+
+  - type: textarea
+    id: install
+    attributes:
+      label: AAINSTALL.TXT and AASETTINGS.TXT
+      description: Drag both files here.
+    validations:
+      required: true

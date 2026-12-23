@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Compatibility tables (HmiMain builds and DSP images)
+    url: https://github.com/josemalm32/bmw-cic-androidauto#compatibility
+    about: Check whether your CIC is supported before opening an issue.
+  - name: Installation and settings
+    url: https://github.com/josemalm32/bmw-cic-androidauto#installation
+    about: How to install, update, uninstall and set options.

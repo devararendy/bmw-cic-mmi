@@ -1,0 +1,290 @@
+; H.264 9.2 residual_block_cavlc, little-endian DM642.
+; Arguments follow the TI COFF C ABI. Reader offsets are checked by
+; cabac_layout_check in c64avc_cabac.c. Keep pos in bits relative to ptr.
+; dec_bs_refill and yield recovery preserve four bytes before ptr.
+; Every LDNW yields at least 25 bits after byte reversal and alignment.
+; On a short window, escape or invalid token, retry in C without committing.
+;
+; The key for each table is CLZ plus 3 (token) or 2 (zeros/run) bits.
+; Mask off bits beyond the table width, including the CLZ sentinel.
+
+        .def _cv_block_c64x
+_cv_block_c64x: .cproc state, nc, limit, scan, dst, levels, tokens, totals, runs
+        .reg ptr, last, pos, addr, word, off, tmp, pred, test, z, key, val
+        .reg cls, idx, tc, ones, i, suffix, adjust, prefix, size, code
+        .reg sign, mag, level, threshold, zeros, coeff, run, result, bits
+        .reg original, used
+        .reg k32, k15, k14, zero, byteidx, shift
+
+        ldw *state[3], ptr
+        ldw *state[4], last
+        ldw *state[2], bits
+        mvk 37, tmp
+        ldbu *state[tmp], pred
+        zero zero
+
+        mvk 32, k32
+
+        mvk 15, k15
+        mvk 14, k14
+
+        mvk -1, result
+; Worst case 16 + 16*21 + 9 + 15*11 = 526 bits plus four bytes lookahead.
+        mvk 72, tmp
+        sub last, ptr, idx
+        cmplt idx, tmp, test
+        or pred, test, pred
+  [pred] b cv_exit
+        neg bits, pos
+        shr pos, 3, byteidx
+        add ptr, byteidx, addr
+        ldnw *addr, word
+        swap4 word, word
+        swap2 word, word
+        and pos, 7, off
+        shl word, off, word
+        mv word, original
+; Fixed six-bit coeff_token for nC >= 8. 2 and 7 are reserved.
+        cmpgt nc, 7, pred
+  [!pred] b cv_variable
+        shru word, 26, val
+        cmpeq val, 2, pred
+        cmpeq val, 7, test
+        or pred, test, pred
+  [pred] b cv_exit
+        cmpeq val, 3, pred
+        add val, 4, val
+  [pred] zero val
+        add pos, 6, pos
+        b cv_counts
+
+cv_variable:
+        cmpgt nc, 1, cls
+        cmpgt nc, 3, tmp
+        add cls, tmp, cls
+        cmplt nc, 0, pred
+  [pred] mvk 3, cls
+        shl cls, 7, idx
+        shl cls, 3, tmp
+        add idx, tmp, idx
+        clr word, 0, 15, word
+        set word, 15, 15, tmp
+        lmbd 1, tmp, z
+        shl word, z, tmp
+        extu tmp, 1, 29, key
+        shl z, 3, tmp
+        add tmp, key, key
+        add idx, key, idx
+        ldhu *tokens[idx], val
+        cmpeq val, 0, pred
+  [pred] b cv_exit
+        extu val, 27, 27, tmp
+        add pos, tmp, pos
+        shru val, 5, val
+cv_counts:
+        shru val, 2, tc
+        and val, 3, ones
+        cmpgt tc, limit, pred
+  [pred] b cv_exit
+        cmpeq tc, 0, pred
+  [pred] b cv_commit
+; Trailing signs, high frequency first.
+        zero i
+        cmpeq ones, 0, pred
+  [pred] b cv_suffix
+; pos started at -bits. Even the longest token plus 3 signs fits
+; in the 25 valid bits of the original unaligned load.
+        add pos, bits, used
+        shl original, used, word
+        add pos, ones, pos
+; At most three signs. Independent sign extensions avoid a loop branch
+; and keep the original word available for the total_zeros lookup.
+        shr word, 31, sign
+        or sign, 1, level
+        stw level, *levels
+        cmpgt ones, 1, pred
+        ext word, 1, 31, sign
+        or sign, 1, level
+  [pred] stw level, *levels[1]
+        cmpgt ones, 2, test
+        ext word, 2, 31, sign
+        or sign, 1, level
+  [test] stw level, *levels[2]
+        shl word, ones, word
+        mv ones, i
+cv_suffix:
+        cmpeq i, tc, pred
+; Only trailing ones: after the sign loop word already points at
+; total_zeros. These short tokens leave at least nine valid bits.
+; tc == ones <= 3, below every block limit (4, 15, 16).
+  [pred] b cv_total_key
+        cmplt ones, 3, adjust
+        cmpgt tc, 10, tmp
+        and tmp, adjust, suffix
+        shl adjust, 1, adjust
+cv_level:
+        shr pos, 3, byteidx
+        add ptr, byteidx, addr
+        ldnw *addr, word
+        swap4 word, word
+        swap2 word, word
+        and pos, 7, off
+        shl word, off, word
+        lmbd 1, word, prefix
+        cmpgt prefix, k14, pred
+  [pred] b cv_exit
+        cmpeq prefix, k14, pred
+        cmpeq suffix, 0, test
+        and pred, test, pred
+        mv suffix, size
+  [pred] mvk 4, size
+        add prefix, 1, tmp
+        add pos, tmp, pos
+        shl word, tmp, word
+        sub k32, size, shift
+        shru word, shift, tmp
+        add pos, size, pos
+        shl prefix, suffix, code
+        add code, tmp, code
+        add code, adjust, code
+        zero adjust
+        shru code, 1, mag
+        add mag, 1, mag
+        and code, 1, sign
+        mv mag, level
+  [sign] neg mag, level
+        stw level, *levels[i]
+        cmpeq suffix, 0, pred
+  [pred] mvk 1, suffix
+        mvk 3, threshold
+        sub suffix, 1, tmp
+        shl threshold, tmp, threshold
+        cmpgt mag, threshold, pred
+        cmplt suffix, 6, test
+        and pred, test, pred
+        add suffix, pred, suffix
+        add i, 1, i
+        cmplt i, tc, pred
+  [pred] b cv_level
+
+        zero zeros
+        cmpeq tc, limit, pred
+  [pred] b cv_scatter
+        shr pos, 3, byteidx
+        add ptr, byteidx, addr
+        ldnw *addr, word
+        swap4 word, word
+        swap2 word, word
+        and pos, 7, off
+        shl word, off, word
+cv_total_key:
+        sub tc, 1, idx
+        cmplt nc, 0, pred
+  [pred] add idx, k15, idx
+        shl idx, 5, tmp
+        shl idx, 3, idx
+        add tmp, idx, idx
+        clr word, 0, 22, word
+        set word, 22, 22, tmp
+        lmbd 1, tmp, z
+        shl word, z, tmp
+        extu tmp, 1, 30, key
+        shl z, 2, tmp
+        add tmp, key, key
+        add idx, key, idx
+        ldbu *totals[idx], val
+        cmpeq val, 0, pred
+  [pred] b cv_exit
+        and val, 15, tmp
+        add pos, tmp, pos
+        shru val, 4, zeros
+        add zeros, tc, tmp
+        cmpgt tmp, limit, pred
+  [pred] b cv_exit
+
+; Scatter from high to low, consuming each run immediately. No run array.
+cv_scatter:
+        stnw zero, *dst
+        stnw zero, *+dst(4)
+        cmpeq limit, 4, pred
+  [!pred] stnw zero, *+dst(8)
+  [!pred] stnw zero, *+dst(12)
+  [!pred] stnw zero, *+dst(16)
+  [!pred] stnw zero, *+dst(20)
+  [!pred] stnw zero, *+dst(24)
+  [!pred] stnw zero, *+dst(28)
+        add tc, zeros, coeff
+        zero i
+cv_place:
+        sub coeff, 1, coeff
+        ldbu *scan[coeff], idx
+        ldw *levels[i], level
+        sth level, *dst[idx]
+        add i, 1, i
+        cmpeq i, tc, pred
+  [pred] b cv_commit
+        cmpeq zeros, 0, pred
+  [pred] b cv_dense
+        shr pos, 3, byteidx
+        add ptr, byteidx, addr
+        ldnw *addr, word
+        swap4 word, word
+        swap2 word, word
+        and pos, 7, off
+        shl word, off, word
+        sub zeros, 1, idx
+        mvk 6, tmp
+        cmpgt idx, tmp, pred
+  [pred] mv tmp, idx
+        shl idx, 5, tmp
+        shl idx, 4, idx
+        add tmp, idx, idx
+        clr word, 0, 20, word
+        set word, 20, 20, tmp
+        lmbd 1, tmp, z
+        shl word, z, tmp
+        extu tmp, 1, 30, key
+        shl z, 2, tmp
+        add tmp, key, key
+        add idx, key, idx
+        ldbu *runs[idx], val
+        cmpeq val, 0, pred
+  [pred] b cv_exit
+        and val, 15, tmp
+        add pos, tmp, pos
+        shru val, 4, run
+        cmpgt run, zeros, pred
+  [pred] b cv_exit
+        sub zeros, run, zeros
+        sub coeff, run, coeff
+        b cv_place
+
+; No zeros remain: no run_before fields or bitstream loads in this tail.
+; At least one coefficient remains (the i == tc branch precedes this one).
+cv_dense:
+        sub coeff, 1, coeff
+        ldbu *scan[coeff], idx
+        ldw *levels[i], level
+        sth level, *dst[idx]
+        add i, 1, i
+        cmplt i, tc, pred
+  [pred] b cv_dense
+
+; Rebuild the C reader's left-justified reservoir at the exact next bit.
+cv_commit:
+        shr pos, 3, byteidx
+        add ptr, byteidx, addr
+        ldnw *addr, word
+        swap4 word, word
+        swap2 word, word
+        and pos, 7, off
+        shl word, off, word
+        add addr, 4, addr
+        sub k32, off, bits
+        stw word, *state[1]
+        stw bits, *state[2]
+        stw addr, *state[3]
+        mv tc, result
+cv_exit:
+        .return result
+        .endproc

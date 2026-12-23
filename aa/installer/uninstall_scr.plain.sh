@@ -31,7 +31,7 @@ elif [ -f "$MARK/dspload" ]; then cp "$MARK/dspload" "$V" && chmod 755 "$V"; fi
 
 # ---- 1. logs ----
 if [ -d "$DIR/logs" ]; then
- mkdir -p "$USB/AALOGS"
+ [ -d "$USB/AALOGS" ] || mkdir "$USB/AALOGS"   # no mkdir -p on every CIC
  for F in "$DIR"/logs/*; do
   [ -f "$F" ] || continue
   cp "$F" "$USB/AALOGS/${F##*/}" && echo "LOG_COPIED ${F##*/}"
@@ -51,7 +51,8 @@ else
 fi
 for ALT in /mnt/hbuser/*/ro/Plugins/AAP; do
  [ -d "$ALT" ] || continue
- rm -f "$ALT"/* && rmdir "$ALT" && { echo "ALT_REMOVED $ALT"; CHANGED=1; } || echo "ALT_REMOVE_FAILED $ALT"
+ # also the installer's backup folder .install-prev
+ rm -rf "$ALT" && { echo "ALT_REMOVED $ALT"; CHANGED=1; } || echo "ALT_REMOVE_FAILED $ALT"
 done
 
 # ---- 3. HDD folder ----

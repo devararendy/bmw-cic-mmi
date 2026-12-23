@@ -6,6 +6,17 @@
 #ifndef AA_ARING_H
 #define AA_ARING_H
 #include <stdint.h>
+/* Diagnostic only. S16LE can be unaligned on the USB side. */
+static inline unsigned aring_peak(const unsigned char *p, unsigned bytes)
+{
+    unsigned peak = 0;
+    for (; bytes >= 2; bytes -= 2, p += 2) {
+        int sample = (int)p[0] + ((int)p[1] << 8);
+        if (sample >= 32768) sample = 65536 - sample;
+        if ((unsigned)sample > peak) peak = (unsigned)sample;
+    }
+    return peak;
+}
 #define ARING_NAME  "/cicaa_audio"
 #define ARING_MAGIC 0x41554431u   /* 'AUD1' */
 #define ARING_CH    (256u*1024u)  /* bytes per channel ring (power of two) */

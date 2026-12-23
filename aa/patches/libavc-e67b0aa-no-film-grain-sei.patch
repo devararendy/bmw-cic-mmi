@@ -1,0 +1,9 @@
+--- a/decoder/ih264d_sei.c
++++ b/decoder/ih264d_sei.c
+@@ -1,4 +1,5 @@
+         case SEI_FILM_GRAIN_CHARACTERISTICS:
+-            i4_status = ih264d_parse_fgc(ps_bitstrm, ps_dec, ui4_payload_size);
++            /* AAPlugin DM642: not parsed (its tables are cut down to 1 interval) */
++            i4_status = ih264d_flush_bits_h264(ps_bitstrm, (ui4_payload_size << 3));
+ 
+             break;

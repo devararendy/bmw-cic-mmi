@@ -31,7 +31,7 @@ def main():
         print('note: out/build/dspload missing, fallback reboot helper not included')
     script = (ROOT / 'installer/uninstall_scr.plain.sh').read_text().replace('@VERSION@', ver)
     (usb / 'copie_scr.sh').write_bytes(transform(script.replace('\r\n', '\n').encode()))
-    rel = out / f'AAPlugin-{ver}-uninstall-usb.zip'
+    rel = out / f'AAPlugin-Uninstaller-{ver}.zip'
     with zipfile.ZipFile(rel, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in sorted(usb.rglob('*')):
             if f.is_file():

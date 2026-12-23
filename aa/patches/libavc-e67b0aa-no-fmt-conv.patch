@@ -1,0 +1,17 @@
+--- a/decoder/ih264d_format_conv.c
++++ b/decoder/ih264d_format_conv.c
+@@ -1,1 +1,5 @@
++/* AAPlugin DM642: set by aavc_dsp.c; the caller reads the decoded picture itself
++ * (s_disp_frame_info, 4:2:0 semi-planar) instead of a converted copy */
++UWORD32 aavc_no_fmt_conv = 0;
++
+ void ih264d_format_convert(dec_struct_t *ps_dec,
+@@ -1,4 +1,8 @@
+     if(u4_start_y & 1)
+     {
+         return;
+     }
++    if(aavc_no_fmt_conv)
++    {
++        return;
++    }
