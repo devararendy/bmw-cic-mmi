@@ -1,7 +1,7 @@
-# bmw-cic-mmi: CarPlay and an Android phone's screen for the BMW CIC head unit
+# bmw-cic-mmi: CarPlay, Android Auto and an Android phone's screen for the BMW CIC head unit
 
 A fork of [wdijahah/bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi) that adds **Android Screen**: an Android phone's
-screen, sound and iDrive control over USB, with [scrcpy](https://github.com/Genymobile/scrcpy).
+screen, sound and iDrive control over USB, with [scrcpy](https://github.com/Genymobile/scrcpy). One USB stick installs all three.
 
 ## What this fork's releases install
 
@@ -9,7 +9,7 @@ screen, sound and iDrive control over USB, with [scrcpy](https://github.com/Geny
 | -------------------------------- | --- | --- |
 | Apple CarPlay                    | Yes | Your own [MFi files](FAQ.md#where-do-i-get-the-carplay-mfi-files) |
 | Android screen (**experimental**) | Yes | USB debugging on the phone; no certificate |
-| Android Auto                     | **No**, only its source is here ([`aa/`](aa/README.md)) | Get it from [its own project](https://github.com/josemalm32/bmw-cic-androidauto/releases) |
+| Android Auto                     | Yes, from 2026.12.23: 1.1.3 with fixes ([`aa/`](aa/CHANGELOG.md)) | `AAHU.CRT` and `AAHU.KEY`, not included: copy them from the install zip of [its own project](https://github.com/josemalm32/bmw-cic-androidauto/releases) to the root of the stick |
 
 **The Android screen is not Android Auto.** It shows the phone's own apps on the CIC, under **Android Screen**
 in Multimedia. CarPlay's plugin runs it, so both are installed and removed together (up to release 2026.12.16-scrcpy1 it was

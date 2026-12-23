@@ -3,7 +3,8 @@
 #   SCRCPY_SERVER=<scrcpy-server-v5.1> cpl/tools/make_release.sh <upstream's cic_install-*.zip> <version> [binaries] [out]
 #   <out>/cic_install-<version>.zip    upstream's install-menu stick with our CarPlay plugin and the Android screen
 #   <out>/cic_uninstall-<version>.zip  removes CarPlay and the Android screen by itself, without the menu
-# With AA_ZIP=<AAPlugin-1.1.3.zip> both also carry Android Auto (see make_test_stick.sh).
+# With AA_ZIP=<AAPlugin-1.1.3.zip> both also carry Android Auto (see make_test_stick.sh), without its head-unit
+# certificate and private key (AAHU.*): not ours to hand out. Its installer keeps an installed pair, or warns.
 # Built on make_test_stick.sh, but with upstream's default settings (CPLSET), as a first install needs them. No MFi identity.
 set -euo pipefail
 CPL=$(cd "$(dirname "$0")/.." && pwd); ZIP=${1:?upstream zip}; V=${2:?version}; BIN=${3:-$CPL/out/gcc14}; OUT=${4:-$CPL/out/release-$V}
@@ -13,6 +14,7 @@ unzip -q "$ZIP" -d "$T/rel"
 bash "$CPL/tools/make_test_stick.sh" "$T/rel" "$BIN" "$T/out" >/dev/null
 K=$T/out/stick-test R=$T/out/stick-recovery
 cp "$T/rel"/CPLSET/* "$K/CPLSET/"
+rm -f "$K"/AAHU.*
 echo "$V" > "$K/VERSION"
 cp "$T/rel"/{NOTICE,AAPLUGIN-LICENSE.md,AAPLUGIN-NOTICE.md} "$R/"   # its CPL/dspload is AAPlugin's
 cat > "$K/README.txt" <<E
@@ -27,6 +29,7 @@ INSTALL
 2. Copy everything in this zip to the root of an empty FAT32 USB stick.
 3. CarPlay also needs your own MFi identity: MFI/certificate.p7b and MFI/identity.pk8 on the stick. It is not included.
    The Android screen does not need it.
+   RIGHT-HAND DRIVE: write 1 in CPLSET/drive.txt first, also before an update.
 4. Start the CIC fully, plug the stick into the glove box port, choose Install CarPlay (or Update CarPlay).
    Do not switch the ignition off or pull the stick before the CIC has restarted.
 
@@ -48,11 +51,14 @@ There is no menu and no question: it starts by itself. Android Auto (AAPlugin) s
 E
 for d in "$K" "$R"; do (cd "$d" && find . -type f ! -name SHA256SUMS.txt | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS.txt); done
 [ ! -e "$K/MFI" ] || { echo "MFi identity in the package" >&2; exit 1; }
+! grep -rlE "PRIVATE KEY-----" "$K" "$R" --include="*.KEY" --include="*.pem" --include="*.pk8" || { echo "private key in the package" >&2; exit 1; }
 if [ -n "${AA_ZIP:-}" ]; then
   cat >> "$K/README.txt" <<E
 
 ANDROID AUTO (AAPlugin 1.1.3, https://github.com/josemalm32/bmw-cic-androidauto, noncommercial licence)
 The menu offers Install both, Install CarPlay (with Android Screen) and Install Android Auto, and removes each alone.
+Its AAHU.CRT and AAHU.KEY are not in this zip. Copy both from the install zip of the release 1.1.3 at the address above
+to the root of this stick before installing; without them the phone refuses Android Auto. An installed pair is kept.
 Android Auto is an entry of its own in Multimedia. Use one at a time: press Disconnect before you start another.
 Music and the steering-wheel skip keys: choose AA Audio on its page. In BT Audio (the default) music comes over Bluetooth.
 Right-hand drive: a file driver.txt with the word right in the root of the stick, before installing.
