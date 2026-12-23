@@ -3,6 +3,7 @@
 #   SCRCPY_SERVER=<scrcpy-server-v5.1> cpl/tools/make_release.sh <upstream's cic_install-*.zip> <version> [binaries] [out]
 #   <out>/cic_install-<version>.zip    upstream's install-menu stick with our CarPlay plugin and the Android screen
 #   <out>/cic_uninstall-<version>.zip  removes CarPlay and the Android screen by itself, without the menu
+# With AA_ZIP=<AAPlugin-1.1.3.zip> both also carry Android Auto (see make_test_stick.sh).
 # Built on make_test_stick.sh, but with upstream's default settings (CPLSET), as a first install needs them. No MFi identity.
 set -euo pipefail
 CPL=$(cd "$(dirname "$0")/.." && pwd); ZIP=${1:?upstream zip}; V=${2:?version}; BIN=${3:-$CPL/out/gcc14}; OUT=${4:-$CPL/out/release-$V}
@@ -47,5 +48,16 @@ There is no menu and no question: it starts by itself. Android Auto (AAPlugin) s
 E
 for d in "$K" "$R"; do (cd "$d" && find . -type f ! -name SHA256SUMS.txt | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS.txt); done
 [ ! -e "$K/MFI" ] || { echo "MFi identity in the package" >&2; exit 1; }
+if [ -n "${AA_ZIP:-}" ]; then
+  cat >> "$K/README.txt" <<E
+
+ANDROID AUTO (AAPlugin 1.1.3, https://github.com/josemalm32/bmw-cic-androidauto, noncommercial licence)
+The menu offers Install both, Install CarPlay (with the Android screen) and Install Android Auto, and removes each alone.
+Android Auto is an entry of its own in Multimedia. Use one at a time: press Disconnect before you start another.
+Using them on one CIC has not been tried in a car yet.
+E
+  sed -i.bak -e 's/^Removes Apple CarPlay and the Android screen/Removes Apple CarPlay, the Android screen and Android Auto/' -e 's/ Android Auto (AAPlugin) stays\.//' "$R/README.txt"; rm "$R/README.txt.bak"
+  for d in "$K" "$R"; do (cd "$d" && find . -type f ! -name SHA256SUMS.txt | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS.txt); done
+fi
 (cd "$K" && zip -qrX "$OUT/cic_install-$V.zip" .); (cd "$R" && zip -qrX "$OUT/cic_uninstall-$V.zip" .)
 (cd "$OUT" && shasum -a 256 *.zip | tee SHA256SUMS.txt)

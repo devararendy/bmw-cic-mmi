@@ -188,6 +188,7 @@ uint32_t l1_ycc(void);
 /* Host tests: the hook installed into this link map (struct l1_link list) instead of _r_debug's. */
 struct l1_link;
 void l1_test_links(struct l1_link *map);
+void l1_test_aa(int installed);   /* Android Auto installed (CPL_AA_DSP_IMG), with l1_test_links */
 void l1_test_reset(void);
 /* Host tests: called in each turn of the RUF wait instead of sleeping (a test that plays the vsync itself). */
 extern void (*l1_test_ruf_hook)(void);

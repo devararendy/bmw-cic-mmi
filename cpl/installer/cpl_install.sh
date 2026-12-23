@@ -53,6 +53,10 @@ cpl_dsp() {
     inst "$CPAY/dspload" "$CDIR/dspload" 755 || return 1
     BLOB="$CDIR/h264blob.bin"
     SB="$CPAY/h264blob.bin"
+    # Android Auto used since the CIC started: its patched image is still linked over the car's own (a link in RAM), and
+    # dspload would not know it. Only that link is removed, without a DSP reboot; its next session links it again.
+    AAIMG=/mnt/hbdebug/aap/dvd_dm642_aa.bin
+    [ -f "$AAIMG" ] && "$V" linked "$AAIMG" && "$V" release "$AAIMG" && echo "DSP_AA_LINK_REMOVED"
     "$V" image 2363004 && SB="$CPAY/h264blob_2363004.bin"
     "$V" image 2362340 && SB="$CPAY/h264blob_2362340.bin"
     "$V" image 2362232 && SB="$CPAY/h264blob_2362232.bin"

@@ -137,7 +137,8 @@ records the CIC's language number (`mmi.language=`).
 
 ## Android Auto on the same CIC
 
-CarPlay and Android Auto (`../aa/`, installed by its own stick) can be used one after the other without a CIC reboot.
+CarPlay (or the Android screen) and Android Auto (`../aa/`, 1.1.3, on the same install stick or on its own) can be used
+one after the other without a CIC reboot. Tested so far on a Mac only (`tests/l1_coexist`, the installers), not in a car.
 Only CarPlay does anything for this; Android Auto is used as it is. Each plugin links its own patched DSP image over
 the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same steering-wheel keys.
 
@@ -146,6 +147,11 @@ the car's `dvd_dm642.bin` (a link in RAM, `dspload on`), and both hook the same 
   exists), every CarPlay session removes its own link when it ends (`dspload release`, no DSP reboot), because
   Android Auto's `dspload on` links only over the stock image. So with both installed, each CarPlay session starts
   with a DSP reboot; with CarPlay alone the link stays for the whole boot, as before.
+  An install or update of CarPlay takes Android Auto's link away first, or its image would pass for the car's own.
+- **Screen.** Both wrap HmiMain's import of `lmgrShowDisplayables` (`src/cic/l1_layer.c`, `../aa/src/plugin/l1/`).
+  Android Auto takes it only while it holds the client's own function, and keeps it until the CIC restarts. So with
+  Android Auto installed CarPlay takes its hook out after each session, and goes in front of Android Auto's when it
+  finds that one there. Without this, whichever plugin came second had no picture until the next CIC restart.
 - **Steering-wheel keys.** CarPlay hooks its keys when a session starts and gives them back when it ends; Android
   Auto hooks the skip keys and the voice key at its first Connect of a boot and keeps them. A CarPlay session that
   finds Android Auto's hook goes in front of it: what CarPlay does not take goes on to Android Auto's hook (which
@@ -161,7 +167,7 @@ Known limitations (Android Auto itself does not check for CarPlay):
 
 - Do not start Android Auto while a CarPlay session runs (e.g. wireless CarPlay and an Android phone plugged in):
   Android Auto would find CarPlay's DSP link and the video route in use. End the CarPlay session first (Disconnect, or
-  the phone gone).
+  the phone gone). The same goes for the Android screen: Android Auto resets the DSP under it.
 - If Android Auto's first Connect of a boot falls inside a CarPlay session, Android Auto has no steering-wheel keys
   until the next CIC reboot (it tries to hook them only once).
 - The voice key goes to Siri while Android Auto's hook is in the entry only if the CIC's handler is remembered

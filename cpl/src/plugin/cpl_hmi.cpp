@@ -4085,12 +4085,15 @@ static void tui_key_install(void* self) {
     unsigned long* vt = self ? (unsigned long*)dlsym(self, kTuiKeyVtable) : 0;
     unsigned long* slot = vt ? vt + 5 : 0;                 /* _ZTV23CTerminalUIInputHandler + 0x14 */
     unsigned long h = slot ? *slot : 0;
-    if (!tui_code_ptr(h)) {
+    /* Android Auto's hook stays in the entry until the CIC restarts: ours goes in front of it (keys_install does the
+     * same with the skip keys) and tui_key_restore gives the entry back to it. */
+    int other = h && !(h & 1UL) && !tui_code_ptr(h) && h != (unsigned long)&tui_key_hook && file_exists(CPL_AA_DSP_IMG);
+    if (!tui_code_ptr(h) && !other) {
         n = put_str(t, 0, "[cpl.tui_key.no_vtable] tui key hook disabled: vt="); n = put_hex(t, n, (unsigned long)vt);
         n = put_str(t, n, " slot="); n = put_hex(t, n, h); t[n] = 0; clog(t);
         return;
     }
-    int hrc = tui_key_check_handler((const unsigned char*)h, TUI_HANDLER_SCAN_BYTES);
+    int hrc = other ? TUI_SCAN_OK : tui_key_check_handler((const unsigned char*)h, TUI_HANDLER_SCAN_BYTES);
     if (hrc != TUI_SCAN_OK) {
         n = put_str(t, 0, "[cpl.tui_key.bad_handler] tui key hook disabled: handler="); n = put_hex(t, n, h);
         n = put_str(t, n, " rc="); n = put_int(t, n, hrc); t[n] = 0; clog(t);
@@ -4099,7 +4102,7 @@ static void tui_key_install(void* self) {
     /* field by field: avoid 20-byte struct copy sfunc (__movstr) on SH4 */
     g_tk.orig = h;
     g_tk.slot = slot; *slot = (unsigned long)&tui_key_hook;   /* one aligned store */
-    n = put_str(t, 0, "tui key hook installed: orig="); n = put_hex(t, n, h);
+    n = put_str(t, 0, other ? "tui key hook installed in front of another plugin's: orig=" : "tui key hook installed: orig="); n = put_hex(t, n, h);
     n = put_str(t, n, " appmgr_ok="); n = put_int(t, n, appmgr_ok);
     n = put_str(t, n, " appmgr_get="); n = put_hex(t, n, get_inst); t[n] = 0; clog(t);
 }
