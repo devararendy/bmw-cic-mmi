@@ -115,7 +115,7 @@ Android 11 or later for the sound, 10 or later for the car's own display.
 - The phone's own screen goes dark after 5 s while the phone stays awake and **unlocked** (`phone_screen_off=0` leaves it on). Do not
   lock it with its power button: some phones (Samsung) then stop the picture.
 - The loudness is set in the car. The phone's volume for this connection is turned up once something plays; its loudspeaker's is not touched.
-- CarPlay and Android cannot run at the same time: press Disconnect before changing over.
+- CarPlay, Android Screen and Android Auto cannot run at the same time: press Disconnect before changing over. Connect says so otherwise.
 - The phone's keyboard opens on the car's display. The display stays 1280x480: upright apps get a part of it. The phone may be
   locked, its session keeps the car's display on.
 - Protected video (Netflix and others) stays black. **Do not watch video or operate apps while driving.**

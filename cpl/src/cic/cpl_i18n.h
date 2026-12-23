@@ -175,6 +175,7 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_AND_SERVER, "Android-Bild nicht gestartet|L'écran Android n'a pas démarré|Schermo Android non avviato|La pantalla Android no arrancó|Android-scherm startte niet|O ecrã Android não arrancou|Ekran Android nie wystartował"},
     {CPL_MSG_AND_FORMAT, "Telefonvideo nicht unterstützt|Vidéo du téléphone non prise en charge|Video del telefono non supportato|Vídeo del teléfono no admitido|Telefoonvideo niet ondersteund|Vídeo do telefone não suportado|Nieobsługiwane wideo telefonu"},
     {CPL_MSG_AND_LOST, "Android-Verbindung verloren|Connexion Android perdue|Connessione Android persa|Se perdió la conexión Android|Android-verbinding verbroken|Ligação Android perdida|Utracono połączenie z Androidem"},
+    {CPL_MSG_AA_BUSY, "Zuerst Android Auto trennen|Déconnectez d'abord Android Auto|Scollegare prima Android Auto|Desconecte antes Android Auto|Koppel eerst Android Auto los|Desligue primeiro o Android Auto|Najpierw rozłącz Android Auto"},
     {CPL_MSG_AND_BUSY, "Zuerst Trennen drücken|Appuyez d'abord sur Déconnexion|Premere prima Scollega|Pulse antes Desconectar|Druk eerst op Loskoppelen|Prima primeiro Desligar|Najpierw naciśnij Rozłącz"},
     /* why a session ended */
     {CPL_MSG_RESULT_NO_DSP_ROUTE, "DSP-Route fehlt|Route DSP absente|Percorso DSP assente|Falta la ruta DSP|DSP-route ontbreekt|Falta a rota DSP|Nie ma trasy DSP"},

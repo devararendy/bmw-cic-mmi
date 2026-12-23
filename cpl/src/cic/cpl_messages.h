@@ -152,6 +152,7 @@
 #define CPL_MSG_AND_STARTING "Starting the Android screen..."
 #define CPL_MSG_AND_RUNNING "Android screen running"
 #define CPL_MSG_AND_BUSY "Press Disconnect first"
+#define CPL_MSG_AA_BUSY "Disconnect Android Auto first"
 #define CPL_MSG_AND_NO_PHONE "No phone with USB debugging"
 #define CPL_MSG_AND_USB_ERROR "Android USB connection failed"
 #define CPL_MSG_AND_NOT_ALLOWED "Not allowed on the phone"

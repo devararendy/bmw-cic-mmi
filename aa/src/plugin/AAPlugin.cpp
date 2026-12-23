@@ -55,6 +55,7 @@ int waitpid(int, int*, int);
 int kill(int, int);
 int shm_open(const char*, int, ...);
 void* mmap(void*, unsigned int, int, int, int, long);
+int munmap(void*, unsigned int);
 int* __get_errno_ptr(void);
 }
 #define errno (*__get_errno_ptr())
@@ -1854,6 +1855,19 @@ static int live_video_ready() {
     if (g_ring[0] != 0x4c495631u) return 0;
     return g_ring[7] > 0;
 }
+/* CarPlay or Android Screen (CPPlugin) runs: the cicaalive on its video ring, as CPPlugin looks at ours. Both would use
+ * the DSP, the layer and the USB port. Opened read-only, never created. */
+static int other_plugin_live() {
+    int fd = shm_open("/cpl_live", 0 /* O_RDONLY */);
+    if (fd < 0) return 0;
+    void* m = mmap(0, 4096, 0x100 /* QNX PROT_READ */, 1 /* MAP_SHARED */, fd, 0);
+    close(fd);
+    if (m == (void*)-1) return 0;
+    const volatile unsigned* h = (const volatile unsigned*)m;
+    int pid = h[0] == 0x4c495631u ? (int)h[4] : 0;     /* reader_pid; one left by a killed process: ESRCH */
+    munmap(m, 4096);
+    return pid > 0 && (kill(pid, 0) == 0 || errno != 3 /* ESRCH */) ? pid : 0;
+}
 /* Only show milestones. The technical messages stay in the logs. */
 static const char* volatile g_status_key = "";
 static void show_step(bmw::PluginApp* app, const char* key) {
@@ -1975,6 +1989,11 @@ static bool connect_aa(bmw::PluginApp* app, int automatic) {
     }
     if (auto_busy_control() || g_l1_shown) {
         show_step(app, "Closing previous video, wait a few seconds");
+        return true;
+    }
+    if (int other = other_plugin_live()) {
+        alog_val("Connect refused: CarPlay or Android Screen runs, its cicaalive pid", other);
+        show_step(app, "Disconnect CarPlay / Android Screen first");
         return true;
     }
     if (!poll_join()) { show_step(app, "Unable to start AA"); return true; }

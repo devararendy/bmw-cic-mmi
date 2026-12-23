@@ -4994,9 +4994,16 @@ static void hmi_ao_loop(volatile int* quit_flag) {
     if (watching && g_cp_watch_stop) g_cp_watch_stop();
 }
 
-/* One session at a time, CarPlay or Android: the other button says to end it first. One still ending counts too. */
+/* One session at a time, CarPlay, Android Screen or Android Auto: Connect says to end the other first. One still ending
+ * counts too; Android Auto as long as its cicaalive runs, also while hidden. */
 static int other_session(void* app, int android) {
     int running = g_cp_polling || (g_cp_busy && g_cp_busy());
+    int aa = running ? 0 : ring_reader(CPL_AA_LIVE_RING);
+    if (aa) {
+        ui(app, MODEL_STATUS, CPL_MSG_AA_BUSY);
+        clog_val("Connect pressed while Android Auto runs, its cicaalive pid", aa);
+        return 1;
+    }
     if (!running || g_and_session == android) return 0;
     ui(app, MODEL_STATUS, CPL_MSG_AND_BUSY);
     clog(android ? "Android Screen: Connect pressed while CarPlay runs" : "Connect pressed while Android runs");

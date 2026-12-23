@@ -7,6 +7,7 @@
 - Black "Auto" page after Exit, OPTION or a session end: the plugin page opens instead.
 - MENU during the PDC / camera view no longer loops between the menu and Android Auto.
 - Android Auto started during the PDC / camera view: its page is opened again after it.
+- Connect while CarPlay or Android Screen shows its picture is refused with a text, before the phone is touched.
 - A second BACK soon after the first (within 1.5 s) left the black page there until the next key: it is looked at
   again after 0.4 s, also after Disconnect (in the car the first version of this did nothing then). BACK still ends on the plugin page, tilting the iDrive to the left leaves it (`test_empty_page.py`).
 
