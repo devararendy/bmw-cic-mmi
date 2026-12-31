@@ -3,7 +3,7 @@
 #   SCRCPY_SERVER=<scrcpy-server-v5.1> cpl/tools/make_release.sh <upstream's cic_install-*.zip> <version> [binaries] [out]
 #   <out>/cic_install-<version>.zip    upstream's install-menu stick with our CarPlay plugin and the Android screen
 #   <out>/cic_uninstall-<version>.zip  removes CarPlay and the Android screen by itself, without the menu
-# With AA_ZIP=<AAPlugin-1.1.3.zip> both also carry Android Auto (see make_test_stick.sh), without its head-unit
+# With AA_ZIP=<AAPlugin-1.1.3.zip> or AA_STICK=<an older stick-test> both also carry Android Auto (see make_test_stick.sh), without its head-unit
 # certificate and private key (AAHU.*): not ours to hand out. Its installer keeps an installed pair, or warns.
 # Built on make_test_stick.sh, but with upstream's default settings (CPLSET), as a first install needs them. No MFi identity.
 set -euo pipefail
@@ -52,7 +52,7 @@ E
 for d in "$K" "$R"; do (cd "$d" && find . -type f ! -name SHA256SUMS.txt | sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS.txt); done
 [ ! -e "$K/MFI" ] || { echo "MFi identity in the package" >&2; exit 1; }
 ! grep -rlE "PRIVATE KEY-----" "$K" "$R" --include="*.KEY" --include="*.pem" --include="*.pk8" || { echo "private key in the package" >&2; exit 1; }
-if [ -n "${AA_ZIP:-}" ]; then
+if [ -n "${AA_ZIP:-}${AA_STICK:-}" ]; then
   cat >> "$K/README.txt" <<E
 
 ANDROID AUTO (AAPlugin 1.1.3, https://github.com/josemalm32/bmw-cic-androidauto, noncommercial licence)
