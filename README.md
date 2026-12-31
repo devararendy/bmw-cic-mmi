@@ -1,20 +1,92 @@
-# bmw-cic-mmi: CarPlay, Android Auto and an Android phone's screen for the BMW CIC head unit
+# bmw-cic-mmi: CarPlay, Android Auto and an Android phone's screen for the BMW CIC
 
-A fork of [wdijahah/bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi) that adds **Android Screen**: an Android phone's
-screen, sound and iDrive control over USB, with [scrcpy](https://github.com/Genymobile/scrcpy). One USB stick installs all three.
+Apple CarPlay, Android Auto and **Android Screen** on the original BMW CIC HIGH head unit: its own screen, iDrive
+controller, steering-wheel keys and loudspeakers, with no extra screen or video interface. One USB stick installs all three.
 
-## What this fork's releases install
+![CD/Multimedia menu of the CIC with Apple CarPlay, Android Screen and Android Auto](docs/images/multimedia-menu.jpg)
 
-| Feature                          | In the [releases](https://github.com/devararendy/bmw-cic-mmi/releases) | Needs |
-| -------------------------------- | --- | --- |
-| Apple CarPlay                    | Yes | Your own [MFi files](FAQ.md#where-do-i-get-the-carplay-mfi-files) |
-| Android screen (**experimental**) | Yes | USB debugging on the phone; no certificate |
-| Android Auto                     | Yes, from 2026.12.23: 1.1.3 with fixes ([`aa/`](aa/CHANGELOG.md)) | `AAHU.CRT` and `AAHU.KEY`, not included: copy them from the install zip of [its own project](https://github.com/josemalm32/bmw-cic-androidauto/releases) to the root of the stick |
+This is a fork of [wdijahah/bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi) (CarPlay), with Android Auto from
+[josemalm32/bmw-cic-androidauto](https://github.com/josemalm32/bmw-cic-androidauto). It adds Android Screen, built on
+[scrcpy](https://github.com/Genymobile/scrcpy), and makes the three work one after the other without restarting the CIC.
 
-**The Android screen is not Android Auto.** It shows the phone's own apps on the CIC, under **Android Screen**
-in Multimedia. CarPlay's plugin runs it, so both are installed and removed together (up to release 2026.12.16-scrcpy1 it was
-a button on the CarPlay page). It has been tried in
-one car, with two phones. How to use it: [Android screen](cpl/README.md#android-screen-cplsetandroidtxt).
+**[Download the latest release](https://github.com/devararendy/bmw-cic-mmi/releases/latest)** ·
+[Install](#install) · [Required coding](#required-cic-coding) · [FAQ](FAQ.md)
+
+> [!WARNING]
+> Do not watch video or operate apps while driving. You install this at your own risk.
+
+## Features
+
+| | Apple CarPlay | Android Screen (**experimental**) | Android Auto |
+| --- | --- | --- | --- |
+| Shows | CarPlay | The phone's own apps, on a display of their own | Android Auto |
+| Connection | USB, or wireless with an [RTL8821CU dongle](cpl/README.md#wireless) | USB | USB |
+| Needs | Your own [MFi files](FAQ.md#where-do-i-get-the-carplay-mfi-files) | USB debugging on the phone; no certificate | `AAHU.CRT` and `AAHU.KEY` ([where from](#install)) |
+| Sound in the car | Yes | Yes, Android 11 or later | Yes, with **AA Audio** chosen |
+| iDrive controller | Yes | Yes, with a mouse cursor on Android 15 or later | Yes |
+| Details | [`cpl/`](cpl/README.md) | [Android screen](cpl/README.md#android-screen-cplsetandroidtxt) | [`aa/`](aa/README.md) |
+
+Only one runs at a time: press **Disconnect** before changing to another. Connect tells you if one is still running.
+
+### Android Screen
+
+Android apps on the CIC, not only those made for cars. On a Samsung with DeX it looks like a small desktop. Nothing is
+installed on the phone.
+
+![Android Screen: the desktop of a Galaxy S25 Edge on the CIC, with the cursor](docs/images/android-screen-desktop.jpg)
+
+| Browser | YouTube |
+| --- | --- |
+| ![Chrome on the CIC](docs/images/android-screen-browser.jpg) | ![YouTube on the CIC](docs/images/android-screen-youtube.jpg) |
+
+- **Cursor:** push the controller sideways to move it, press to click, turn to scroll.
+- **Keys:** BACK is back, MENU is the phone's home, and the skip keys change tracks.
+- **Keyboard:** the phone's keyboard opens on the CIC.
+- **Phone:** its own screen goes dark by itself and comes back when you disconnect.
+- **Limits:** protected video (Netflix and others) stays black. Tried in one car, with a Galaxy S25 Edge and a Redmi Note 8.
+
+![The Android Screen page: Connect, Disconnect and the status line](docs/images/android-screen-menu.jpg)
+
+### Apple CarPlay
+
+![CarPlay on the CIC; the map is blurred in this picture](docs/images/carplay.jpg)
+
+- Music, calls, Siri and navigation prompts, by cable or wireless.
+- The steering-wheel and iDrive keys can be [remapped](cpl/README.md#button-remapping-cplsetbuttonstxt).
+- New since release 2026.12.23: the **Phones** and **Settings** pages, [Dark mode](cpl/README.md#dark-mode), and the
+  connection's progress in percent.
+- Fixed since release 2026.12.23: the CIC could restart while an iPhone was paired by cable for the first time.
+
+![The Apple CarPlay page: Connect, Disconnect, Phones and Settings](docs/images/carplay-menu.jpg)
+
+### Android Auto
+
+![Android Auto on the CIC; the map and destinations are blurred in this picture](docs/images/android-auto.jpg)
+
+- Version 1.1.3 with [fixes](aa/CHANGELOG.md): maps, music, the Assistant and the steering-wheel keys.
+- **AA Audio** plays the music over USB; without it the music comes over the car's Bluetooth.
+- **Autoconnect** starts it when the phone is plugged in.
+
+![The Android Auto page while it connects](docs/images/android-auto-menu.jpg)
+
+## Install
+
+![The install menu on the CIC](docs/images/install-menu.jpg)
+
+1. Check the [required coding](#required-cic-coding) and that your CIC's [HmiMain build is supported](cpl/README.md#supported-hmimain-builds).
+2. Unpack `cic_install-<version>.zip` from the [releases](https://github.com/devararendy/bmw-cic-mmi/releases) to the root
+   of a FAT32 USB stick.
+3. Add the files that cannot be included:
+   - **CarPlay:** your own [MFi files](FAQ.md#where-do-i-get-the-carplay-mfi-files).
+   - **Android Auto:** `AAHU.CRT` and `AAHU.KEY` from the install zip of
+     [its own project](https://github.com/josemalm32/bmw-cic-androidauto/releases), in the root of the stick.
+   - **Android Screen:** nothing. It is installed with CarPlay and works without the MFi files.
+4. Plug the stick into the running CIC, choose with the iDrive knob and press. The CIC restarts by itself.
+5. The new entries are in **CD/Multimedia**. For a right-hand drive car set **Drive side** in the menu's **Config**.
+
+The same menu updates and uninstalls. Uninstalling CarPlay also removes Android Screen, the settings and the MFi files from
+the CIC, so keep a copy of those. If the menu does not come up, `cic_uninstall-<version>.zip` removes everything without it.
+More: [install menu](com/instmenu/README.md).
 
 ## What is in this repository
 
