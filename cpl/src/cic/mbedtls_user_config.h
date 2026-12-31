@@ -7,3 +7,4 @@
 #undef MBEDTLS_DEBUG_C        /* TLS debug messages: no mbedtls_ssl_conf_dbg callback is set, so they never print */
 #define MBEDTLS_NO_PLATFORM_ENTROPY   /* no /dev/urandom on the CIC */
 #define MBEDTLS_ENTROPY_HARDWARE_ALT  /* src/cic/cic_entropy.c */
+#define MBEDTLS_MPI_WINDOW_SIZE 5     /* cuts 1024..3072-bit exp_mod (~13 KB heap for 3072-bit) */

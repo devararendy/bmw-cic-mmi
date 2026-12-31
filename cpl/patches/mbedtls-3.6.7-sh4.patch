@@ -1,0 +1,124 @@
+--- a/library/bignum_core.c
++++ b/library/bignum_core.c
+@@ -22,6 +22,12 @@
+ #include "bn_mul.h"
+ #include "constant_time_internal.h"
+ 
++/* SH-4 assembly for the hot loops (MBEDTLS_SH4_ASM), the same results as the C below it */
++#if defined(__sh__) && defined(MBEDTLS_SH4_ASM) && !defined(MBEDTLS_HAVE_INT64)
++#define MBEDTLS_BN_SH4
++#include "mbedtls_bn_sh4.h"
++#endif
++
+ size_t mbedtls_mpi_core_clz(mbedtls_mpi_uint a)
+ {
+ #if defined(__has_builtin)
+@@ -134,6 +140,9 @@
+                                               const mbedtls_mpi_uint *B,
+                                               size_t limbs)
+ {
++#if defined(MBEDTLS_BN_SH4)
++    return (mbedtls_ct_condition_t) mbedtls_bn_sh4_lt(A, B, limbs);
++#endif
+     mbedtls_ct_condition_t ret = MBEDTLS_CT_FALSE, cond = MBEDTLS_CT_FALSE, done = MBEDTLS_CT_FALSE;
+ 
+     for (size_t i = limbs; i > 0; i--) {
+@@ -174,6 +183,10 @@
+     if (X == A) {
+         return;
+     }
++#if defined(MBEDTLS_BN_SH4)
++    mbedtls_bn_sh4_cond_assign(X, A, limbs, (uint32_t) assign);
++    return;
++#endif
+ 
+     /* This function is very performance-sensitive for RSA. For this reason
+      * we have the loop below, instead of calling mbedtls_ct_memcpy_if
+@@ -408,6 +421,9 @@
+                                       const mbedtls_mpi_uint *B,
+                                       size_t limbs)
+ {
++#if defined(MBEDTLS_BN_SH4)
++    return mbedtls_bn_sh4_add(X, A, B, limbs);
++#endif
+     mbedtls_mpi_uint c = 0;
+ 
+     for (size_t i = 0; i < limbs; i++) {
+@@ -429,6 +445,9 @@
+     mbedtls_mpi_uint c = 0;
+ 
+     mbedtls_ct_condition_t do_add = mbedtls_ct_bool(cond);
++#if defined(MBEDTLS_BN_SH4)
++    return mbedtls_bn_sh4_add_if(X, A, limbs, (uint32_t) do_add);
++#endif
+ 
+     for (size_t i = 0; i < limbs; i++) {
+         mbedtls_mpi_uint add = mbedtls_ct_mpi_uint_if_else_0(do_add, A[i]);
+@@ -447,6 +466,9 @@
+                                       const mbedtls_mpi_uint *B,
+                                       size_t limbs)
+ {
++#if defined(MBEDTLS_BN_SH4)
++    return mbedtls_bn_sh4_sub(X, A, B, limbs);
++#endif
+     mbedtls_mpi_uint c = 0;
+ 
+     for (size_t i = 0; i < limbs; i++) {
+@@ -463,6 +485,9 @@
+                                       const mbedtls_mpi_uint *s, size_t s_len,
+                                       mbedtls_mpi_uint b)
+ {
++#if defined(MBEDTLS_BN_SH4)
++    return mbedtls_bn_sh4_mla(d, d_len, s, s_len, b);
++#endif
+     mbedtls_mpi_uint c = 0; /* carry */
+     /*
+      * It is a documented precondition of this function that d_len >= s_len.
+@@ -533,6 +558,12 @@
+                               mbedtls_mpi_uint mm,
+                               mbedtls_mpi_uint *T)
+ {
++#if defined(MBEDTLS_BN_SH4)
++    if (B_limbs == AN_limbs && AN_limbs != 0) {
++        mbedtls_bn_sh4_montmul(X, A, B, N, AN_limbs, mm, T);
++        return;
++    }
++#endif
+     memset(T, 0, (2 * AN_limbs + 1) * ciL);
+ 
+     for (size_t i = 0; i < AN_limbs; i++) {
+@@ -601,6 +632,10 @@
+                                            size_t count,
+                                            size_t index)
+ {
++#if defined(MBEDTLS_BN_SH4)
++    mbedtls_bn_sh4_table_lookup(dest, table, limbs, count, index);
++    return;
++#endif
+     for (size_t i = 0; i < count; i++, table += limbs) {
+         mbedtls_ct_condition_t assign = mbedtls_ct_uint_eq(i, index);
+         mbedtls_mpi_core_cond_assign(dest, table, limbs, assign);
+@@ -1140,6 +1175,23 @@
+         r[0] = 1;
+     }
+ 
++#if defined(MBEDTLS_BN_SH4)
++    /* The step below in two calls, u and v's in one pass, its swap done by the next step (u, v stand for v, u while
++     * swap is set); q and r's, with d, t1 as scratch. */
++    {
++        mbedtls_mpi_uint swap = 0, m[3];
++        for (size_t i = 0; i < (A_limbs + N_limbs) * biL; i++) {
++            swap = mbedtls_bn_sh4_gcd_uv(u, v, N_limbs, swap, m);
++            if (I != NULL) {
++                m[2] = swap;
++                mbedtls_bn_sh4_gcd_qr(q, r, N, N_limbs, m, d);
++            }
++        }
++        mbedtls_mpi_core_cond_assign(v, u, N_limbs, mbedtls_ct_bool(swap));
++        return;
++    }
++#endif
++
+     /*
+      * At each step, out of u, v, v - u we keep one, shift another, and discard
+      * the third, then update (u, v) with the ordered result.

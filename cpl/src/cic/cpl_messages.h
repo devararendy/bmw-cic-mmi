@@ -16,8 +16,8 @@
 /* ---- Page buttons (the same English as text= in CPPlugin.xml) ---- */
 #define CPL_MSG_BTN_CONNECT "Connect"
 #define CPL_MSG_BTN_DISCONNECT "Disconnect"
-#define CPL_MSG_BTN_AUTO "Auto-open"
-#define CPL_MSG_BTN_LOGS "Logging"
+#define CPL_MSG_BTN_SETTINGS "Settings"
+#define CPL_MSG_BTN_PHONES "Phones" /* also its page's title */
 
 /* ---- Connect ---- */
 #define CPL_MSG_UNSUPPORTED_VERSION "Unsupported Version" /* no profile */
@@ -34,26 +34,71 @@
 #define CPL_MSG_LIB_LOAD_FAILED "Corrupt Install"
 #define CPL_MSG_LIB_INCOMPATIBLE "Unsupported Install"
 #define CPL_MSG_DSP_LINK_FAILED "Video link failed"
-#define CPL_MSG_LOGS_OFF "Logs OFF"
-#define CPL_MSG_LOGS_ON "Logs ON"
 
-/* ---- Settings line (under the buttons): "Auto:on Log:on" ---- */
-#define CPL_MSG_SET_AUTO "Auto:"
-#define CPL_MSG_SET_LOG " Log:"
-#define CPL_MSG_SET_ON "on"
-#define CPL_MSG_SET_OFF "off"
-#define CPL_MSG_AUTO_WAIT "wait"   /* auto-open starting */
+/* ---- Status line while there is nothing else to say ---- */
+#define CPL_MSG_IDLE "Waiting"
+
+/* ---- Settings page (the Settings button): its rows and the note under them ---- */
+#define CPL_MSG_S_LOGS "Logging"
+#define CPL_MSG_S_AUTO "Auto-open"
+#define CPL_MSG_S_POPUPS "CIC messages" /* the CIC's popups over CarPlay (popups.on) */
+#define CPL_MSG_S_NOT_SAVED "Not saved"
+/* Why auto-open does not run, after its name: "Auto-open (crash)" */
 #define CPL_MSG_AUTO_CRASH "crash" /* crashed during an auto start */
 #define CPL_MSG_AUTO_NO_HMI "noHMI" /* HmiMain not supported */
 #define CPL_MSG_AUTO_NO_USB "noUSB" /* no USB watch */
 #define CPL_MSG_AUTO_PAUSE "pause" /* paused: starts failed */
-/* Not a text: room for the longest settings line, from the texts above. */
-#define CPL_SETTINGS_LINE_MAX                                                  \
-  (sizeof(CPL_MSG_SET_AUTO) + sizeof(CPL_MSG_AUTO_WAIT) +                      \
-   sizeof(CPL_MSG_SET_ON) + sizeof(CPL_MSG_SET_OFF) +                          \
-   sizeof(CPL_MSG_AUTO_CRASH) + sizeof(CPL_MSG_AUTO_NO_HMI) +                  \
-   sizeof(CPL_MSG_AUTO_NO_USB) + sizeof(CPL_MSG_AUTO_PAUSE) +                  \
-   sizeof(CPL_MSG_SET_LOG) + 1)
+
+/* ---- "Phones" pages (the titles: the same English as text= in CPPlugin.xml) ---- */
+#define CPL_MSG_PHONES_ADD "Add a phone" /* the button and its page's title */
+#define CPL_MSG_PHONE_NONAME "iPhone " /* + the last four digits of its Bluetooth address */
+#define CPL_MSG_PHONE_HERE " (connected)"
+#define CPL_MSG_PHONE_IS_MAIN " (main)"
+#define CPL_MSG_PHONE_IS_LAST " (last)"
+#define CPL_MSG_PHONES_NONE "No phones yet"
+#define CPL_MSG_PHONE_CONNECT "Connect"
+#define CPL_MSG_PHONE_CONNECTED "Connected"
+#define CPL_MSG_PHONE_CONNECT_BUSY "Connect: press Disconnect first"
+#define CPL_MSG_PHONE_MAIN "Main phone"
+#define CPL_MSG_PHONE_MAIN_NOT_SAVED "Main phone: could not be saved"
+#define CPL_MSG_PHONE_REMOVE "Remove"
+#define CPL_MSG_PHONE_REMOVE_BUSY "Remove: press Disconnect first"
+#define CPL_MSG_PHONE_REMOVE_TITLE "Remove phone"
+#define CPL_MSG_PHONE_REMOVE_ASK "Remove " /* + the phone's name + CPL_MSG_PHONE_REMOVE_END */
+#define CPL_MSG_PHONE_REMOVE_END "?"
+#define CPL_MSG_PHONE_KEEP "Cancel"
+/* ---- "Add a phone": the steps before the code. The texts with %s get the car's name as the iPhone lists it. ---- */
+#define CPL_MSG_ADD_STEPS "On the iPhone, turn on Bluetooth and Wi-Fi and open Settings > Bluetooth. If \"%s\" is listed there already, tap it and choose Forget This Device. Then press Next."
+#define CPL_MSG_ADD_WAIT "Now tap \"%s\" on the iPhone, under Settings > Bluetooth. The code shows here next."
+#define CPL_MSG_ADD_AGAIN "Not paired. To try again, tap \"%s\" on the iPhone, under Settings > Bluetooth."
+#define CPL_MSG_ADD_BUSY "A phone is connected. Press Disconnect on the CarPlay page, then Next."
+#define CPL_MSG_ADD_NEXT "Next"
+#define CPL_MSG_ADD_WAITING "Waiting for the iPhone..."
+/* ---- Bluetooth pairing page: the code to compare with the one the iPhone shows. The text (an Info label) is
+ * CPL_MSG_PAIR_WITH + name + ". " + CPL_MSG_PAIR_ASK; the code is a line of its own under it ---- */
+#define CPL_MSG_PAIR_TITLE "Bluetooth pairing"
+#define CPL_MSG_PAIR_WITH "Pairing with " /* + the phone's name, or CPL_MSG_PAIR_NONAME */
+#define CPL_MSG_PAIR_NONAME "an iPhone"
+#define CPL_MSG_PAIR_CODE "Code: " /* + the 6 digits, "123 456" */
+#define CPL_MSG_PAIR_ASK "Does the iPhone show the code below?"
+#define CPL_MSG_PAIR_YES "Yes, pair"
+#define CPL_MSG_PAIR_NO "No"
+#define CPL_MSG_PAIR_ENDED "Not paired: try again from the iPhone" /* no answer in time, or the iPhone ended it */
+/* ---- "Dark mode": its row in Settings ("Dark mode: " and the choice), its page's radio buttons and the line under them ---- */
+#define CPL_MSG_DARK_TITLE "Dark mode"
+#define CPL_MSG_DARK_ROW "Dark mode: "
+#define CPL_MSG_DARK_NEVER "Never"
+#define CPL_MSG_DARK_LIGHTS "With lights on"
+#define CPL_MSG_DARK_NIGHT "At night"
+#define CPL_MSG_DARK_ALWAYS "Always"
+#define CPL_MSG_DARK_BEAM "Lights: "
+#define CPL_MSG_DARK_ON "on"
+#define CPL_MSG_DARK_OFF "off"
+#define CPL_MSG_DARK_DAY "  Car: "
+#define CPL_MSG_DARK_IS_DAY "day"
+#define CPL_MSG_DARK_IS_NIGHT "night"
+#define CPL_MSG_DARK_UNKNOWN "not known"
+#define CPL_MSG_DARK_NEXT "From the next Connect"
 
 /* ---- Talking to the CIC ---- */
 #define CPL_MSG_CIC_NOT_RESPONDING_RETRY "Not responding, try again"
@@ -127,13 +172,12 @@
 #define CPL_MSG_STATE_RUNNING "CarPlay running"
 #define CPL_MSG_STATE_DISCONNECTED "iPhone disconnected"
 #define CPL_MSG_USB_RESTARTING "Restarting USB..."
+#define CPL_MSG_STEP_SLOW "Slow: Disconnect and replug"   /* one step takes much longer than it should */
+#define CPL_MSG_NO_IPHONE "No iPhone"
 #define CPL_MSG_PAIRING_START "Pairing iPhone..."
 #define CPL_MSG_PAIRING_UNLOCK "Unlock iPhone"
 #define CPL_MSG_PAIRING_TRUST "Tap Trust on iPhone"
 #define CPL_MSG_PAIRING_DENIED "User denied pairing"
-#define CPL_MSG_RESULT_PAIRING_DENIED "User denied pairing"
-#define CPL_MSG_STEP_SLOW "Slow: Disconnect and replug"   /* one step takes much longer than it should */
-#define CPL_MSG_NO_IPHONE "No iPhone"
 #define CPL_MSG_MFI_MISSING "Invalid Certificate" /* MFi identity missing or not matching */
 #define CPL_MSG_NO_DSP_ROUTE "No picture: no DSP route"
 #define CPL_MSG_AIRPLAY_ERROR "Connection error"
@@ -173,9 +217,11 @@
 #define CPL_MSG_RESULT_NO_DSP_ROUTE "No DSP route"
 #define CPL_MSG_RESULT_AIRPLAY "CarPlay failed to start"
 #define CPL_MSG_RESULT_WL_DONGLE "Wi-Fi dongle failed"
+#define CPL_MSG_RESULT_WL_UNPLUGGED "Wi-Fi dongle unplugged"
 #define CPL_MSG_RESULT_WL_BT "Bluetooth USB failed"
 #define CPL_MSG_RESULT_WL_FAILED "Wireless failed: %s" /* the step */
 #define CPL_MSG_RESULT_NO_IPHONE "No iPhone in CarPlay mode"
+#define CPL_MSG_RESULT_PAIRING_DENIED "User denied pairing"
 #define CPL_MSG_RESULT_IAP2 "CarPlay failed to start"
 #define CPL_MSG_RESULT_LEFT_AIRPLAY "iPhone disconnected"
 #define CPL_MSG_RESULT_NO_AIRPLAY_WL "iPhone did not connect (Wi-Fi)"

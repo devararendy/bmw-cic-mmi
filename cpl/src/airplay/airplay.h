@@ -73,6 +73,8 @@ struct airplay_config {
     int width_px, height_px;
     int width_mm, height_mm;
     int max_fps;
+    /* /info declares an automatic look of the UI and the maps, so the phone follows airplay_set_night_mode(). */
+    bool automatic_look;
     /* View areas of the main display: the rectangles the phone may be told to
      * lay its UI out in while the stream keeps the display's size (DiPlay uses
      * them for split screen). The session starts in initial_view_area; switch
@@ -303,6 +305,12 @@ struct airplay_callbacks {
      * timeout).
      */
     void (*teardown_all)(void *user);
+
+    /*
+     * Control thread. Optional. The phone's addresses from its session SETUP: deviceID (its Bluetooth address) and
+     * macAddress (its address on this Wi-Fi), "AA:BB:CC:DD:EE:FF", either may be "" if it sent none.
+     */
+    void (*phone_ids)(void *user, const char *bluetooth, const char *wifi);
 };
 
 enum airplay_button {
@@ -390,11 +398,23 @@ int airplay_screen_active(struct airplay_server *server);
  * "screen back: ...". Returns 0 if started, 1 if not needed, -1 on error.
  */
 int airplay_screen_back(struct airplay_server *server);
-/* Stops a running airplay_screen_back (e.g. a new mirroring session takes the
- * screen) and waits for its thread. */
+/*
+ * Gives Main Screen back after the accessory took it (e.g. while the display
+ * was hidden) until the phone sets CarPlay's main screen stream (110) up
+ * again, in a thread of its own (returns at once). delay_ms: ms to wait
+ * before the first attempt (0: immediately; < 0: default mirroring settle
+ * delay). Attempt 1 sends Untake and requestUI directly; two fallback attempts
+ * with Take, Untake and requestUI follow if no SETUP 110 arrives. If stream
+ * 110 is open and not taken, returns 1 at once. Returns 0 if started, 1 if
+ * already open and not taken, -1 on error.
+ */
+int airplay_screen_return(struct airplay_server *server, int delay_ms);
+/* Stops a running airplay_screen_back or airplay_screen_return (e.g. a new
+ * mirroring session takes the screen) and waits for its thread. */
 void airplay_screen_back_cancel(struct airplay_server *server);
-/* 1 from airplay_screen_back starting its thread until that thread ends (the
- * screen stream set up again, every attempt made, or stopped), else 0. */
+/* 1 from airplay_screen_back / airplay_screen_return starting its thread until
+ * that thread ends (the screen stream set up again, every attempt made, or
+ * stopped), else 0. */
 int airplay_screen_back_running(struct airplay_server *server);
 
 /*

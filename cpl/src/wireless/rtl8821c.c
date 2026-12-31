@@ -84,6 +84,9 @@
 #define REG_SEC_CMD 0x0670u
 #define REG_SEC_WRITE 0x0674u
 #define REG_SEC_CONFIG 0x0680u
+#define REG_RXFLTMAP0 0x06a0u
+#define REG_RXFLTMAP1 0x06a2u
+#define REG_RXFLTMAP2 0x06a4u
 #define REG_BT_COEX_TABLE0 0x06c0u
 #define REG_BT_COEX_TABLE1 0x06c4u
 #define REG_BT_COEX_BRK_TABLE 0x06c8u
@@ -1269,11 +1272,8 @@ static int mac_phy_init(struct rtl8821c_dev *d)
     rtl8821c_write8(d, 0x0558u, 0x04u);    /* DRVERLYINT */
     rtl8821c_write8(d, 0x0559u, 0x02u);    /* BCNDMATIM */
     write8_rmw(d, 0x0521u, 0x10u, 0x00u);  /* TX_PTCL_CTRL: SIFS_BK_EN */
-    /* WMAC: every management, control (but reserved) and data subtype through */
-    rtl8821c_write16(d, 0x06a0u, 0xffffu); /* RXFLTMAP0..2 */
-    rtl8821c_write16(d, 0x06a2u, 0x0fffu);
-    rtl8821c_write16(d, 0x06a4u, 0xffffu);
-    rtl8821c_write8(d, REG_RX_PKT_LIMIT, 8u); /* ours, not rtw88's 24: 8 * 512 = 4096 B max MPDU */
+    /* WMAC (RXFLTMAP0..2, RX_PKT_LIMIT and RCR are written after rtl8821c_tbl_mac, which overwrites 0x0608..0x060c
+     * and 0x06a0..0x06a5 with its defaults). */
     rtl8821c_write8(d, REG_TCR + 2u, 0x30u);
     rtl8821c_write8(d, REG_TCR + 1u, 0x30u);
     rtl8821c_write8(d, 0x0639u, 0x40u);    /* ACKTO_CCK */
@@ -1296,15 +1296,15 @@ static int mac_phy_init(struct rtl8821c_dev *d)
      * until they reach the size threshold or the timeout runs out. With BIT_EN_PRE_CALC (halmac sets it always) the
      * size does not scale as the drivers' comments suggest; measured on an RTL8821CU with CarPlay traffic: size 1
      * gives transfers of at most ~1 KB (a longer packet alone), size 2 at most ~2 KB, so two full-size data frames
-     * never share a transfer; size 3 went to 8.5 KB, size 4 to 12.9 KB. Size 3: full-size frames share transfers,
-     * with room under the 16 KB of one bulk IN here (RTL_USB_MAX_BULK_SZ). Its ceiling is not known; a transfer that
-     * fills the 16 KB ends inside a packet and rtl8821c_rx_cut carries that packet into the next one. Timeout 0x10,
-     * half of what rtw88 and halmac use on High Speed. Off: size 0, timeout 1, one packet a transfer. */
+     * never share a transfer; size 3 went to 8.5 KB, size 4 to 12.9 KB. Size 4 packs more full-size frames per
+     * transfer under the 16 KB bulk IN buffer (RTL_USB_MAX_BULK_SZ); if a transfer fills 16 KB inside a packet,
+     * rtl8821c_rx_cut carries the tail into the next transfer. Timeout 0x20 matches rtw88 and halmac on USB 2.0 High
+     * Speed. Off: size 0, timeout 1, one packet a transfer. */
     write8_rmw(d, REG_TXDMA_PQ_MAP, 0x04u, 0x04u); /* BIT_RXDMA_AGG_EN */
     write8_rmw(d, REG_RXDMA_AGG_PG_TH + 3u, 0x80u, 0x00u);
     if (d->rx_agg_enable) {
         rtl8821c_write32_mask(d, REG_RXDMA_AGG_PG_TH, 1u << 29, 1u); /* BIT_EN_PRE_CALC */
-        rtl8821c_write16(d, REG_RXDMA_AGG_PG_TH, 0x1003u);           /* timeout 0x10, size 3 */
+        rtl8821c_write16(d, REG_RXDMA_AGG_PG_TH, 0x2004u);           /* timeout 0x20, size 4 */
     } else {
         rtl8821c_write16(d, REG_RXDMA_AGG_PG_TH, 0x0100u); /* size=0, timeout=1 (1 MPDU/URB) */
     }
@@ -1358,9 +1358,17 @@ static int mac_phy_init(struct rtl8821c_dev *d)
     rtl8821c_write16(d, REG_CR, (uint16_t)(rtl8821c_read16(d, REG_CR) | (1u << 9)));
     rtl8821c_write16(d, REG_SEC_CONFIG, (uint16_t)(rtl8821c_read16(d, REG_SEC_CONFIG) | 0x00cfu));
 
-    /* RCR as rtw88's (main.c:2308, VHT_DACK, CBSSID_BCN) but without APP_FCS: pkt_len then has no FCS.
-     * APP_MIC | APP_ICV | APP_PHYSTS | VHT_DACK | PKTCTL_DLEN | HTC_LOC_CTRL | CBSSID_BCN | AB | AM | APM */
-    rtl8821c_write32(d, REG_RCR, 0x7410408eu);
+    /* RX filters and packet limit (after rtl8821c_tbl_mac, which writes 0xff to 0x06a0..0x06a5 and 0x18 to 0x060c).
+     * Control frames: pass only BAR (subtype 8) and PS-Poll (subtype 10) to the host; ACK, RTS, CTS, BlockAck and
+     * CF-End are handled by the MAC hardware and would otherwise flood bulk IN.
+     * RCR: APP_MIC | APP_ICV | APP_PHYSTS | VHT_DACK | PKTCTL_DLEN | HTC_LOC_CTRL | CBSSID_BCN | AB | APM (no APP_FCS
+     * so pkt_len has no FCS; no AM because in AP mode our client sends ToDS to our BSSID, matched by APM, and Probe
+     * Requests are broadcast, matched by AB; CBSSID_DATA stays clear in AP mode). */
+    rtl8821c_write16(d, REG_RXFLTMAP0, 0xffffu);
+    rtl8821c_write16(d, REG_RXFLTMAP1, 0x0500u);
+    rtl8821c_write16(d, REG_RXFLTMAP2, 0xffffu);
+    rtl8821c_write8(d, REG_RX_PKT_LIMIT, 8u); /* 8 * 512 = 4096 B max MPDU */
+    rtl8821c_write32(d, REG_RCR, 0x7410408au);
     if (d->io_errors) {
         LOGE(TAG, "MAC/PHY init: %u register transfers failed", d->io_errors);
         return -1;
@@ -1659,15 +1667,16 @@ void rtl8821c_log_state(struct rtl8821c_dev *d)
     uint32_t cr = rtl8821c_read32(d, REG_CR);
     LOGI(TAG,
          "chip: TSF %u ms, CR %08x, BCN_CTRL %02x, TXQ_CTRL %08x, beacon page %04x, TXPAUSE %04x, TXDMA_STATUS %08x, "
-         "RCR %08x, MCUFW %04x, RF18 %05x, RFE %08x, IGI %02x, RX aggregation: PQ_MAP %04x, AGG_PG_TH %08x, "
-         "RXDMA_MODE %02x; %u transfer errors",
+         "RCR %08x, RXFLTMAP1 %04x, MCUFW %04x, RF18 %05x, RFE %08x, IGI %02x, RX aggregation: PQ_MAP %04x, "
+         "AGG_PG_TH %08x, RXDMA_MODE %02x; %u transfer errors",
          (unsigned)(tsf / 1000u), (unsigned)cr, rtl8821c_read8(d, REG_BCN_CTRL),
          (unsigned)rtl8821c_read32(d, REG_FWHW_TXQ_CTRL), rtl8821c_read16(d, REG_FIFOPAGE_CTRL_2),
          rtl8821c_read16(d, 0x0522u), (unsigned)rtl8821c_read32(d, REG_TXDMA_STATUS),
-         (unsigned)rtl8821c_read32(d, REG_RCR), rtl8821c_read16(d, REG_MCUFW_CTRL),
-         (unsigned)rf_read(d, 0x18u), (unsigned)rtl8821c_read32(d, REG_RFE_CTRL8),
-         rtl8821c_read8(d, 0x0c50u) & 0x7fu, rtl8821c_read16(d, REG_TXDMA_PQ_MAP),
-         (unsigned)rtl8821c_read32(d, REG_RXDMA_AGG_PG_TH), rtl8821c_read8(d, REG_RXDMA_MODE), d->io_errors);
+         (unsigned)rtl8821c_read32(d, REG_RCR), rtl8821c_read16(d, REG_RXFLTMAP1),
+         rtl8821c_read16(d, REG_MCUFW_CTRL), (unsigned)rf_read(d, 0x18u),
+         (unsigned)rtl8821c_read32(d, REG_RFE_CTRL8), rtl8821c_read8(d, 0x0c50u) & 0x7fu,
+         rtl8821c_read16(d, REG_TXDMA_PQ_MAP), (unsigned)rtl8821c_read32(d, REG_RXDMA_AGG_PG_TH),
+         rtl8821c_read8(d, REG_RXDMA_MODE), d->io_errors);
 }
 
 /* The TX queues as the chip sees them: free/reserved pages of each (FIFOPAGE_INFO_1..5, bits 27:16 free and 11:0

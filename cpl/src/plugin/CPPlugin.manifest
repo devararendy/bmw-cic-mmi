@@ -8,11 +8,11 @@
         <dependencies>
             <pluginAppConnector>
                 <type>MOST</type>
-                <id>0</id>
+                <id>137</id>
             </pluginAppConnector>
         </dependencies>
         <parameters>
-            <DescFile>/usr/Hmi/data/ro/Plugins/CPL/CPPlugin.xml</DescFile>
+            <DescFile>/mnt/hbdebug/cpl/CPPlugin.xml</DescFile>
         </parameters>
     </config>
 </plugin>

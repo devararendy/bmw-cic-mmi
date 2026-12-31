@@ -22,7 +22,7 @@ chmod +x "$H/usr/bin/ntosh-ld"
 A=$("$TC/bin/$T-gcc" -print-libgcc-file-name); D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; cp "$A" "$D/libgcc.a"
 (cd "$D" && "$TC/bin/$T-ar" x libgcc.a _movmem_i4.o && mv _movmem_i4.o _movstr_i4.o &&
   "$TC/bin/$T-ar" q libgcc.a _movstr_i4.o && "$TC/bin/$T-ar" d libgcc.a _movmem_i4.o); mv "$D/libgcc.a" "$G/libgcc.a"
-export NM=$TC/bin/$T-nm QNX_HOST=$H QNX_TARGET=$OUT/momentics/target
+export TC_INC=$TC/$T/include NM=$TC/bin/$T-nm QNX_HOST=$H QNX_TARGET=$OUT/momentics/target
 python3 -B - "$CPL" "$OUT" <<'PY'
 import importlib.util, os, struct, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -63,10 +63,59 @@ def check_pages(f):
 
 b.compile_all = compile_all
 
+# Definitions this toolchain's headers lack; its asoundlib.h leaves the field at offset 48 unnamed, release 2026.12.19
+# reads `overrun` there (its code at 0x1863a8).
+compat = out / 'compat'; (compat / 'sys').mkdir(parents=True, exist_ok=True)
+for h in ('cic_compat.h', 'sys/cpt.h', 'sys/dcmd_cam.h'):
+    (compat / h).write_bytes((cpl / 'tools/qnx_compat' / h).read_bytes())
+snd = next(Path(os.environ['TC_INC']).glob('sys/asoundlib.h')).read_text()
+if 'overrun' not in snd:
+    old = 'frag, count, free; int32_t __unproven2[3];'
+    if snd.count(old) != 1:
+        raise SystemExit('sys/asoundlib.h: snd_pcm_channel_status_t is not the one known')
+    snd = snd.replace(old, 'frag, count, free; int32_t __unproven2, overrun, __unproven4;')
+(compat / 'sys/asoundlib.h').write_text(snd)
+
+
+class CplTool(b.Tool):
+    def run(self, tool, args):
+        if tool == 'ntosh-gcc-3.3.5' and '-c' in args:
+            args = ['-I' + str(compat), '-include', compat / 'cic_compat.h'] + list(args)
+        if tool == 'ntosh-gcc-3.3.5' and '-c' not in args:   # a link
+            args = list(args); usb = '-lusbdi' in args
+            i = args.index('-lusbdi') if usb else len(args)
+            args[i:i] = self.more()[:2 if usb else 1]
+        return super().run(tool, args)
+
+    def more(self):
+        """What the CIC's libraries have and this toolchain's do not list: all of it is imported by release 2026.12.19's
+        libcicplay.so, auxsrc or instmenu, which run there. The names of the library stay the CIC's own."""
+        d = out / 'compat/lib'; d.mkdir(exist_ok=True); lib = Path(os.environ['TC_INC']).parent / 'lib'
+        return [self.stub(d, lib / 'libc.so.2', 'libc.so.2', ['dup2', 'msync', 'rmdir', 'shm_unlink', 'strncasecmp', 'TimerTimeout']),
+                self.stub(d, lib / 'libusbdi.so', 'libusbdi.so.2', ['usbd_reset_pipe'])]
+
+    def stub(self, d, real, soname, names):
+        """Link-only: `real`'s names and `names` in one library (ld takes only the first one of a soname)."""
+        nm = os.popen(f"'{os.environ['NM']}' -D -S --defined-only '{real}'").read()
+        asm = ''
+        seen = set()
+        for l in nm.splitlines():
+            w = l.split(); n, kind = w[-1].split('@')[0], w[-2]
+            if n in seen: continue
+            seen.add(n); size = int(w[1], 16) if len(w) == 4 else 4
+            t = 'object' if kind in 'DdBbVvRrGgSs' else 'function'
+            asm += f'.global {n}\n.type {n},@{t}\n.size {n},{size}\n{n}:\n .long 0\n'
+        for n in names:
+            if n not in seen: asm += f'.global {n}\n.type {n},@function\n{n}:\n .long 0\n'
+        (d / (soname + '.s')).write_text('.data\n.align 2\n' + asm)
+        super().run('ntosh-as', ['-little', '-o', d / (soname + '.o'), d / (soname + '.s')])
+        super().run('ntosh-ld', ['-EL', '-shared', '-soname', soname, '-o', d / soname, d / (soname + '.o')])
+        return d / soname
+
 
 def build_android(t, out):
     """CPAndroid.so, the menu entry Android Screen: with build.py's own function for CPPlugin.so (same flags, stubs, checks)."""
-    class One(b.Tool):
+    class One(CplTool):
         def run(self, tool, args, **k):
             return super().run(tool, [str(x).replace('CPPlugin', 'CPAndroid') if 'CPPlugin' in str(x) else x for x in args], **k)
     keep = b.check_no_imported_sfuncs
@@ -79,7 +128,7 @@ def build_android(t, out):
     return out / 'CPAndroid.so'
 
 
-t = b.Tool()
+t = CplTool()
 only = os.environ.get('ONLY')
 for f in () if only else (
           b.build_libcicplay(t, out, b.AA / 'third_party/mbedtls'), b.build_plugin(t, out), build_android(t, out), b.build_auxsrc(t, out),

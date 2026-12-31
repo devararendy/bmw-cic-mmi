@@ -150,6 +150,8 @@ static struct {
     unsigned again_hold;
     unsigned long agains, answers, answer_fails;   /* shown again from AUTO_BACK; HmiMain's lists answered with ours */
     int menu_off;                        /* HmiMain's menu surface has alpha 0 for the plugin's list (l1_take .. l1_handback) */
+    int keep_cid;                        /* l1_keep_list: the plugin's menu layer over L1, HmiMain's lists not shown */
+    unsigned long kept;                  /* HmiMain's lists not shown for it */
     uint32_t ycc_saved[6];               /* L1YCR0..L1YCB1 applied before our take (the camera's matrix) */
     int ycc_have, ycc_logged;
     long long post_ms;                   /* l1_tick logs L1's applied state then (after a hand-back, a cid 28 list) */
@@ -745,8 +747,12 @@ static int take_locked(const char *why)
     L1S.takes++;
     L1S.learn_left = 20;                 /* fallback driver updates after which the addresses are checked again */
     rc = assert_locked(A_TAKE);
-    if (rc == 0)
-        regflip_learn_locked();
+    if (rc != 0) {
+        LOGE(TAG, "l1.take.update: gf_layer_update rc %d (%s): L1 not taken (capture bound back)", rc, why);
+        handback_locked("take update failed");
+        return -1;
+    }
+    regflip_learn_locked();
     LOGI(TAG, "L1 taken (%s): capture unbound, front surface sid %u, update rc %d, colour %s range (ycc 0x%08x); "
               "take %lu",
          why, L1S.s[L1S.front].info.sid, rc, ycc_full(L1S.ycc) ? "full" : "limited", (unsigned)L1S.ycc, L1S.takes);
@@ -758,21 +764,9 @@ static const int k_sigs[] = {SIGTERM, SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE};
 #define L1_NSIG (int)(sizeof k_sigs / sizeof k_sigs[0])
 static struct sigaction g_old_sa[L1_NSIG];
 
-/* In a signal handler: no log line, no blocking (a thread of ours inside libgf holds g_l1m). */
-static void emergency_handback(void)
-{
-    if (pthread_mutex_trylock(&g_l1m) != 0)
-        return;
-    if (L1S.asserting || L1S.unbound) {
-        L1S.asserting = 0;
-        g_l1api.disable(L1S.layer);
-        g_l1api.update(L1S.layer, 0);
-        if (L1S.unbound)
-            bind_back_locked();
-    }
-    pthread_mutex_unlock(&g_l1m);
-}
-
+/* Fatal signal handler: only async-signal-safe lockless mailbox disable (cpr_emergency_disable)
+ * so the DM642 stops DMA-writing HmiMain's anonymous mailbox page before the kernel reclaims it.
+ * Never call libgf IPC here (not async-signal-safe); normal exit still runs full l1_handback(). */
 static void l1_signal(int sig, siginfo_t *si, void *uc)
 {
     int i, fatal = sig != SIGTERM;
@@ -783,7 +777,7 @@ static void l1_signal(int sig, siginfo_t *si, void *uc)
         return;
     if (g_old_sa[i].sa_flags & SA_SIGINFO) {
         if (fatal)
-            emergency_handback();
+            cpr_emergency_disable();
         if (g_old_sa[i].sa_sigaction)
             g_old_sa[i].sa_sigaction(sig, si, uc);
         return;
@@ -792,16 +786,20 @@ static void l1_signal(int sig, siginfo_t *si, void *uc)
         return;
     if (g_old_sa[i].sa_handler != SIG_DFL) {
         if (fatal)
-            emergency_handback();
+            cpr_emergency_disable();
         g_old_sa[i].sa_handler(sig);
         return;
     }
-    emergency_handback();                /* the default ends the process */
+    cpr_emergency_disable();             /* the default ends the process */
     sigaction(sig, &g_old_sa[i], NULL);
     raise(sig);
 }
 
-static void l1_atexit(void) { l1_handback("process exit"); }
+static void l1_atexit(void)
+{
+    cpr_emergency_disable();
+    l1_handback("process exit");
+}
 
 static void handlers_install(void)
 {
@@ -882,6 +880,15 @@ static int l1_show_hook(int *cids, int n, int display)
         return add ? show_with_menu(cids, n, display) : L1S.next_show(cids, n, display);
     }
     pthread_mutex_lock(&g_l1m);
+    if (display == 0 && cids && L1S.keep_cid && L1S.asserting && !L1S.blocked) {
+        L1S.last_no28_ms = l1_now_ms();
+        L1S.last_list_28 = 0;
+        L1S.kept++;
+        LOGI(TAG, "HmiMain's list of %d not shown: the plugin's list with cid %d stays over L1 (%lu so far)", n,
+             L1S.keep_cid, L1S.kept);
+        pthread_mutex_unlock(&g_l1m);
+        return 0;
+    }
     add = display == 0 && cids && L1S.autost == AUTO_BACK && L1S.menu_off && !has_menu && g_l1api.opacity;
     pthread_mutex_unlock(&g_l1m);
     rc = add ? show_with_menu(cids, n, display) : L1S.next_show(cids, n, display);
@@ -1309,11 +1316,19 @@ void l1_handback(const char *why)
     L1S.want = 0;
     L1S.paused = 0;
     L1S.menu_off = 0;                    /* the plugin puts HmiMain's alpha back next */
+    L1S.keep_cid = 0;                    /* and HmiMain's list */
     L1S.again = 0;                       /* the screen is the plugin's to show again */
     if (L1S.autost == AUTO_ARMED || L1S.autost == AUTO_HELD)
         L1S.autost = AUTO_OFF;           /* shown or given back already: until the plugin has seen it (l1_auto_end) */
     handback_locked(why);
     hook_release_locked();
+    pthread_mutex_unlock(&g_l1m);
+}
+
+void l1_keep_list(int cid)
+{
+    pthread_mutex_lock(&g_l1m);
+    L1S.keep_cid = cid;
     pthread_mutex_unlock(&g_l1m);
 }
 
@@ -1386,19 +1401,24 @@ static void again_arm_locked(void)
 }
 
 /* The screen goes back (flip thread): the capture first, then a list with the menu and the camera's layer, unless our own
- * first show was up and HmiMain has shown a list over it. Under the plugin's show the menu has alpha 0, which is in no
- * list of HmiMain's and transparent in ours: its opacity back too. The plugin's next job has HmiMain apply its real one.
+ * first show was up and HmiMain has shown a list over it. The camera's layer is left out only when the plugin is sure
+ * that the user went to another page and no view is up (CPL_L1AUTO_NO_VIEW): with no video signal the capture buffer's
+ * old content (a green or noisy square) would show through the menu until HmiMain's own list. A view that comes up now
+ * is not lost: HmiMain's list with cid 28 goes through the hook and replaces this one.
+ * Under the plugin's show the menu has alpha 0, which is in no list of HmiMain's and transparent in ours: its opacity
+ * back too. The plugin's next job has HmiMain apply its real one.
  * again: from the flip thread's own show (not the plugin's), ours may come up again without the job
  * (auto_again_locked). */
 static void auto_back_locked(const char *why, int again)
 {
     static int cids[2] = {L1_CID_MENU, L1_CID_VIDEO};
     int held = L1S.autost == AUTO_HELD, rc = 0, rc2 = 0, list = held || L1S.hmi_shows == L1S.auto_shows;
+    int no_view = list && L1S.auto_fn && L1S.auto_fn(CPL_L1AUTO_NO_VIEW) == 1;
     L1S.want = 0;
     L1S.autost = AUTO_BACK;
     handback_locked(why);
     if (list)
-        rc = L1S.real_show(cids, 2, 0);
+        rc = L1S.real_show(cids, no_view ? 1 : 2, 0);
     if (held)
         rc2 = g_l1api.opacity(L1_CID_MENU, 255, 0);
     /* Ours may come up again without the job, also after the plugin's take: its next job, which would show the picture
@@ -1410,7 +1430,7 @@ static void auto_back_locked(const char *why, int again)
     else
         L1S.again = 0;
     LOGI(TAG, "screen given back without the plugin's job (%s): %s rc %d, menu opacity rc %d%s", why,
-         list ? "list {256, 28}" : "HmiMain's own list is up", rc, rc2,
+         !list ? "HmiMain's own list is up" : no_view ? "list {256}" : "list {256, 28}", rc, rc2,
          L1S.again ? "; ours again once the plugin's checks say yes" : "");
 }
 
@@ -1517,9 +1537,8 @@ static void auto_again_locked(long long now)
     }
 }
 
-static void auto_watch(long long now)
+static void auto_watch_locked(long long now)
 {
-    pthread_mutex_lock(&g_l1m);
     if (L1S.autost == AUTO_SHOWN || (L1S.autost == AUTO_HELD && !L1S.blocked)) {
         L1S.auto_ms = now;
         if (!L1S.auto_fn(CPL_L1AUTO_MAY))
@@ -1527,7 +1546,6 @@ static void auto_watch(long long now)
     } else if (L1S.autost == AUTO_BACK && L1S.again) {
         auto_again_locked(now);
     }
-    pthread_mutex_unlock(&g_l1m);
 }
 
 void l1_auto_back(const char *why)
@@ -1638,12 +1656,11 @@ int l1_flip(int idx, uint32_t ycc)
 void l1_timer(void)
 {
     long long now = l1_now_ms();
+    if (pthread_mutex_trylock(&g_l1m) != 0)
+        return;
     if ((L1S.autost == AUTO_SHOWN || L1S.autost == AUTO_HELD || (L1S.autost == AUTO_BACK && L1S.again)) &&
         now - L1S.auto_ms >= (long long)g_l1t.auto_ms)
-        auto_watch(now);
-    if (!L1S.asserting || now - L1S.last_assert_ms < (long long)g_l1t.timer_ms)
-        return;
-    pthread_mutex_lock(&g_l1m);
+        auto_watch_locked(now);
     if (L1S.asserting && now - L1S.last_assert_ms >= (long long)g_l1t.timer_ms)
         keep_locked(A_TIMER);
     pthread_mutex_unlock(&g_l1m);
@@ -1769,6 +1786,8 @@ void l1_test_reset(void)
     L1S.mode_on = L1S.want = L1S.asserting = L1S.unbound = L1S.blocked = L1S.paused = 0;
     L1S.autost = AUTO_OFF;
     L1S.again = 0;
+    L1S.keep_cid = 0;
+    L1S.kept = 0;
     L1S.last28_ms = L1S.last_no28_ms = 0;
     L1S.last_list_28 = L1S.disable_pending = 0;
     memset(L1S.s, 0, sizeof L1S.s);

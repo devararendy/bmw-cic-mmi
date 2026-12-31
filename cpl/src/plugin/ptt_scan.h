@@ -5,6 +5,8 @@
  * The handler, for a status message (byte msg+8 == 12), calls in this order:
  *   valid(this, 0); decode(msg, this+124, 3); [tst r0,r0: returns 0 if decode did]
  *   valid(this, 1); notify(this+80, this); notify(this+112, this)
+ * (124 / 80 / 112: the property's data and its two listener lists; B0909-500-0920E's lists are bigger: 0x1b4 / 0x120 /
+ * 0x174, loaded with mov.w and added. kPttLayouts holds both; out->data says which the handler uses.)
  * ptt_scan() walks the SH4 code in a straight line (no branches followed), keeps what each register holds when it
  * is one of: the handler's this or msg (plus an offset), a small constant, a PC-relative literal, or the byte at
  * msg+k; anything else is "unknown". Each call (bsr, bsrf, jsr) is recorded with its target and r4..r6 after the
@@ -15,8 +17,12 @@
 
 enum { PTT_UNK = 0, PTT_THIS, PTT_MSG, PTT_IMM, PTT_LIT, PTT_MSGBYTE };
 typedef struct { int kind; long v; } PttVal;
-typedef struct { unsigned long target; PttVal a[3]; int status_seen; unsigned next_op; } PttCall;
-typedef struct { unsigned long valid, decode, notify; } PttFns;
+typedef struct { unsigned long target; PttVal a[4]; int status_seen; unsigned next_op; } PttCall;   /* a: r4..r7 */
+/* data: decode's this + data; range: decode is the byte range decoder, decode(msg, this + data, 0, 0xff) (PTT_DEC_2ARG) */
+typedef struct { unsigned long valid, decode, notify; long data; int range; } PttFns;
+/* The property layouts a handler may use: decode's target, the two notify lists (this + each). */
+typedef struct { long data, notify1, notify2; } PttLayout;
+static const PttLayout kPttLayouts[] = {{124, 80, 112}, {0x1b4, 0x120, 0x174}};
 
 enum {
     PTT_SCAN_OK = 0,
@@ -45,6 +51,19 @@ static void ptt_step(PttVal* r, unsigned op, unsigned long pc, const unsigned ch
     if ((op & 0xf000) == 0xe000) { r[n].kind = PTT_IMM; r[n].v = (signed char)(op & 0xff); return; } /* mov #i,Rn */
     if ((op & 0xf000) == 0x7000) {                                                         /* add #i,Rn */
         if (r[n].kind == PTT_THIS || r[n].kind == PTT_MSG || r[n].kind == PTT_IMM) r[n].v += (signed char)(op & 0xff);
+        else r[n] = u;
+        return;
+    }
+    if ((op & 0xf000) == 0x9000) {                                                         /* mov.w @(d,PC),Rn */
+        unsigned long a = pc + 4 + (op & 0xff) * 2;
+        if (a >= vaddr && a - vaddr + 2 <= len) { r[n].kind = PTT_IMM; r[n].v = (short)ptt_rd16(code + (a - vaddr)); }
+        else r[n] = u;
+        return;
+    }
+    if ((op & 0xf00f) == 0x300c) {                                                         /* add Rm,Rn */
+        if ((r[n].kind == PTT_THIS || r[n].kind == PTT_MSG) && r[m].kind == PTT_IMM) r[n].v += r[m].v;
+        else if (r[n].kind == PTT_IMM && (r[m].kind == PTT_THIS || r[m].kind == PTT_MSG)) { long v = r[n].v; r[n] = r[m]; r[n].v += v; }
+        else if (r[n].kind == PTT_IMM && r[m].kind == PTT_IMM) r[n].v += r[m].v;
         else r[n] = u;
         return;
     }
@@ -83,15 +102,16 @@ static void ptt_step(PttVal* r, unsigned op, unsigned long pc, const unsigned ch
 typedef struct { unsigned long pc; PttVal r[16]; } PttSnap;
 
 /* code: the handler's bytes as mapped at vaddr, len of them readable. 0 and *out set when found.
- * dec_n: decode's third argument, decode(msg, this+124, dec_n); PTT_DEC_2ARG for a two-argument decode(msg, this+124)
- * (r6 left unknown: CRotarySteps' byte decoder), which keeps the two kinds of handler apart. */
+ * dec_n: decode's third argument, decode(msg, this+data, dec_n); PTT_DEC_2ARG for CRotarySteps' byte decoder, which keeps
+ * the two kinds of handler apart: a two-argument decode(msg, this+data) (r6 left unknown), or the range decoder that one
+ * wraps called directly, decode(msg, this+data, 0, 0xff) (B1003-500-0947B, B0909-500-0920E; out->range = 1). */
 enum { PTT_DEC_2ARG = -1 };
 static int ptt_scan_dec(const unsigned char* code, unsigned long len, unsigned long vaddr, PttFns* out, int dec_n) {
     PttVal r[16];
     PttCall calls[PTT_SCAN_CALLS];
     PttSnap snaps[PTT_SCAN_SNAPS];
     unsigned nc = 0, ns = 0, i, k;
-    int status_seen = 0, found = 0, any_status = 0;
+    int status_seen = 0, found = 0, any_status = 0, range = 0;
     int dead = 0;                     /* 2: an unconditional jump, 1: its delay slot done, the next pc is not fallen into */
     unsigned long snap_after = 0;     /* a bt/s or bf/s: take the state for this target once its delay slot is done */
     for (k = 0; k < 16; ++k) { r[k].kind = PTT_UNK; r[k].v = 0; }
@@ -137,7 +157,7 @@ static int ptt_scan_dec(const unsigned char* code, unsigned long len, unsigned l
             if (nc < PTT_SCAN_CALLS) {
                 PttCall* c = &calls[nc++];
                 c->target = have_target ? target : 0;
-                c->a[0] = r[4]; c->a[1] = r[5]; c->a[2] = r[6];
+                c->a[0] = r[4]; c->a[1] = r[5]; c->a[2] = r[6]; c->a[3] = r[7];
                 c->status_seen = status_seen;
                 c->next_op = 2 * i + 6 <= len ? ptt_rd16(code + 2 * i + 4) : 0;
             }
@@ -157,20 +177,28 @@ static int ptt_scan_dec(const unsigned char* code, unsigned long len, unsigned l
     }
     for (i = 0; i + 5 <= nc; ++i) {
         const PttCall* c = &calls[i];
+        const PttLayout* l = 0;
         if (!c[0].target || !c[1].target || !c[3].target) continue;
         if (!(ptt_is(c[0].a[0], PTT_THIS, 0) && ptt_is(c[0].a[1], PTT_IMM, 0))) continue;
-        if (!(ptt_is(c[1].a[0], PTT_MSG, 0) && ptt_is(c[1].a[1], PTT_THIS, 124))) continue;
-        if (dec_n == PTT_DEC_2ARG ? c[1].a[2].kind != PTT_UNK : !ptt_is(c[1].a[2], PTT_IMM, dec_n)) continue;
+        for (k = 0; k < sizeof kPttLayouts / sizeof kPttLayouts[0]; ++k)
+            if (ptt_is(c[1].a[1], PTT_THIS, kPttLayouts[k].data)) l = &kPttLayouts[k];
+        if (!l || !ptt_is(c[1].a[0], PTT_MSG, 0)) continue;
+        if (dec_n == PTT_DEC_2ARG) {
+            range = ptt_is(c[1].a[2], PTT_IMM, 0) && ptt_is(c[1].a[3], PTT_IMM, 0xff);
+            if (c[1].a[2].kind != PTT_UNK && !range) continue;
+        } else if (!ptt_is(c[1].a[2], PTT_IMM, dec_n)) continue;
         if (c[1].next_op != 0x2008) continue;                                              /* tst r0,r0 */
         if (!(c[2].target == c[0].target && ptt_is(c[2].a[0], PTT_THIS, 0) && ptt_is(c[2].a[1], PTT_IMM, 1))) continue;
-        if (!(ptt_is(c[3].a[0], PTT_THIS, 80) && ptt_is(c[3].a[1], PTT_THIS, 0))) continue;
-        if (!(c[4].target == c[3].target && ptt_is(c[4].a[0], PTT_THIS, 112) && ptt_is(c[4].a[1], PTT_THIS, 0))) continue;
+        if (!(ptt_is(c[3].a[0], PTT_THIS, l->notify1) && ptt_is(c[3].a[1], PTT_THIS, 0))) continue;
+        if (!(c[4].target == c[3].target && ptt_is(c[4].a[0], PTT_THIS, l->notify2) && ptt_is(c[4].a[1], PTT_THIS, 0))) continue;
         if (c[0].target == c[1].target || c[0].target == c[3].target || c[1].target == c[3].target) continue;
         if (!c[0].status_seen) { any_status = 1; continue; }
         ++found;
         out->valid = c[0].target;
         out->decode = c[1].target;
         out->notify = c[3].target;
+        out->data = l->data;
+        out->range = range;
     }
     if (found == 1) return PTT_SCAN_OK;
     if (found > 1) return PTT_SCAN_TWICE;

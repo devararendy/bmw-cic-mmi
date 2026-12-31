@@ -42,6 +42,7 @@ struct link_run {
     struct deadline deadline;
     enum iap2_stage stage; /* guarded by client->lock */
     int location_wanted;   /* phone sent 0xFFFA; guarded by client->lock */
+    unsigned periodic_logged; /* bitmask for first-seen periodic rx INFO log */
 };
 
 struct iap2_client {
@@ -552,11 +553,23 @@ static struct outcome control_loop(struct link_run *run)
                 c->callbacks.on_location_wanted(c->user, wanted);
             break;
         }
-        default:
-            LOGI(run->tag, "iap2 rx=0x%04x %s", msg.id, iap2_message_name(msg.id));
+        default: {
+            unsigned bit = msg.id == IAP2_MSG_NOW_PLAYING_UPDATE ? 1u
+                           : msg.id == IAP2_MSG_LOCATION_INFORMATION ? 2u
+                           : msg.id == IAP2_MSG_POWER_UPDATE ? 4u : 0u;
+            if (!bit) {
+                LOGI(run->tag, "iap2 rx=0x%04x %s", msg.id, iap2_message_name(msg.id));
+            } else if (!(run->periodic_logged & bit)) {
+                run->periodic_logged |= bit;
+                LOGI(run->tag, "iap2 rx=0x%04x %s (further periodic updates at TRACE)",
+                     msg.id, iap2_message_name(msg.id));
+            } else {
+                LOGT(run->tag, "iap2 rx=0x%04x %s", msg.id, iap2_message_name(msg.id));
+            }
             if (c->callbacks.on_message)
                 c->callbacks.on_message(c->user, run->link, msg.id, msg.body, msg.len);
             break;
+        }
         }
         iap2_message_free(&msg);
         if (result.done)
@@ -948,13 +961,28 @@ int iap2_send_location(struct iap2_client *c, const char *nmea)
     pthread_mutex_lock(&c->lock);
     struct link_run *run = c->wired ? c->usb : c->tunnel;
     if (run && run->location_wanted) {
-        struct iap2_buf body;
-        iap2_buf_init(&body);
-        iap2_build_location(&body, nmea);
-        if (!body.failed)
-            rc = iap2_channel_send(run->channel, IAP2_MSG_LOCATION_INFORMATION, body.data,
-                                   body.len, 1000);
-        iap2_buf_free(&body);
+        rc = 0;
+        /* One pass per sentence in nmea (GPGGA, then GPRMC), each sent once in a message of its own. Stops at the end of
+         * the text or at the first sentence that cannot be sent; nothing is sent again. */
+        while (*nmea && rc == 0) {
+            const char *end = strchr(nmea, '\n');
+            size_t len = end ? (size_t)(end + 1 - nmea) : strlen(nmea);
+            char sentence[IAP2_NMEA_MAX + 1];
+            if (len > IAP2_NMEA_MAX) {
+                rc = -1;
+                break;
+            }
+            memcpy(sentence, nmea, len);
+            sentence[len] = '\0';
+            nmea += len;
+            struct iap2_buf body;
+            iap2_buf_init(&body);
+            iap2_build_location(&body, sentence);
+            rc = body.failed ? -1
+                             : iap2_channel_send(run->channel, IAP2_MSG_LOCATION_INFORMATION, body.data,
+                                                 body.len, 1000);
+            iap2_buf_free(&body);
+        }
     }
     pthread_mutex_unlock(&c->lock);
     return rc;

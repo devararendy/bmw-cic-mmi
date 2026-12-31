@@ -19,6 +19,9 @@
 #define AAP_DSP_ORIG  "/mnt/EFS_RO/DSP/DM642/dvd_dm642.bin"
 #define AAP_DSP_BLOB  AAP_DIR "/h264blob.bin"       /* optional H.264 decoder dspload puts into the image */
 #define AAP_STOP      "/dev/shmem/cpl.live.stop"    /* RAM: asks cicaalive to stop (CarPlay's own, cpl_paths.h CPL_LIVE_STOP) */
+/* cicaalive's exit status when the DSP is stuck: it kept a stream buffer (no return in 10 s) or stream 0x20 stays
+ * held by an earlier session. Only a DSP reboot frees it (cpl_paths.h CPL_LIVE_EXIT_DSP_STUCK: change them together). */
+#define AAP_EXIT_DSP_STUCK 3
 #define AAP_SEED      "/dev/shmem/aap.seed"         /* RAM: entropy chaining (CIC has no /dev/random) */
 /* Optional read-only overrides (never created by the plugin): */
 #define AAP_KEYMAP    AAP_DIR "/keymap.txt"         /* lines "cic_key android_key" */

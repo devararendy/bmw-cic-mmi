@@ -58,10 +58,19 @@ static void wireless_raise_prio(const char *role)
 
 #define TX_QUEUE_SLOTS 96
 #define TX_FRAME_MAX 1600
+#define RX_BATCH_SLOTS 32u
+#define RX_BATCH_FRAME_MAX 1600u
 
 struct tx_item {
     size_t len;
     uint8_t data[TX_FRAME_MAX];
+};
+
+struct rx_eth_batch {
+    size_t count;
+    const uint8_t *ptrs[RX_BATCH_SLOTS];
+    size_t lens[RX_BATCH_SLOTS];
+    uint8_t frames[RX_BATCH_SLOTS][RX_BATCH_FRAME_MAX];
 };
 
 /* The sender: every 802.11 frame ap_mlme makes is queued here and sent to the dongle by a dedicated thread that does
@@ -105,6 +114,8 @@ struct cp_wireless {
     struct cp_mdns *mdns;
     struct cp_ctrl *ctrl;
     struct bt_stack *bt;
+    uint8_t shut_out[AP_SHUT_OUT_MAX][6]; /* as last given to mlme */
+    int shut_out_n;
 
     /* Async TX queue off the lwIP core lock */
     struct tx_item *txq;
@@ -134,9 +145,14 @@ struct cp_wireless {
     int keys_running, bt_starting;
     int keys_ok;
     uint8_t pmk[32];
+    /* A phone paired since the passphrase was last made: the next cp_wireless_rotate_if_paired makes a new one. */
+    pthread_mutex_t psk_lock;
+    int psk_due;
 
     /* WLAN RX + watchdog thread */
+    struct rx_eth_batch *rx_batch; /* used only by rx_thread_main to batch cp_net_eth_rx_batch calls */
     volatile int stop;
+    volatile int rx_ended; /* the RX thread ended by itself: bulk IN failed (unplugged, or the dongle's USB failed) */
     pthread_t rx_thread;
     int rx_running;
 
@@ -152,20 +168,57 @@ static uint64_t mono_ms(void)
     return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
 }
 
-static void rng_fill(struct cp_wireless *w, uint8_t *out, size_t len)
+/* Fill out[] with cryptographically secure random bytes from the seeded
+ * CTR_DRBG. Returns 0 on success. If the DRBG is not ready or fails, returns -1
+ * and fills nothing: key material (WPA2 passphrase, GTK, nonces) is NEVER
+ * derived from a predictable source such as uptime. Every caller must fail
+ * closed on -1 rather than start the AP with guessable keys. */
+static int rng_fill(struct cp_wireless *w, uint8_t *out, size_t len)
 {
     if (w->rng_ready && mbedtls_ctr_drbg_random(&w->drbg, out, len) == 0)
+        return 0;
+    cp_log(CP_LOG_ERROR, TAG, "secure RNG unavailable: refusing to generate key material");
+    return -1;
+}
+
+/* A new passphrase: 16 letters and digits (no 0/O, 1/l/I). -1, and nothing written, when the secure RNG fails. */
+static int make_psk(struct cp_wireless *w, char out[17])
+{
+    static const char alnum[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    uint8_t rnd[16];
+    if (rng_fill(w, rnd, sizeof(rnd)) != 0)
+        return -1;
+    for (int i = 0; i < 16; i++)
+        out[i] = alnum[rnd[i] % (sizeof(alnum) - 1u)];
+    out[16] = '\0';
+    memset(rnd, 0, sizeof(rnd));
+    return 0;
+}
+
+/* Kept in <state_dir>/wifi_psk.txt, written beside it and renamed over it: a start never reads half of one. */
+static void save_psk(const char *state_dir, const char *psk)
+{
+    char path[300], tmp[310];
+    if (!state_dir || !state_dir[0])
         return;
-    uint64_t t = mono_ms();
-    for (size_t i = 0; i < len; i++) {
-        t = t * 6364136223846793005ull + 1442695040888963407ull;
-        out[i] = (uint8_t)(t >> 32);
+    mkdir(state_dir, 0755);
+    snprintf(path, sizeof(path), "%s/wifi_psk.txt", state_dir);
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        LOGW(TAG, "cannot write %s: the Wi-Fi password is not kept for the next start", tmp);
+        return;
+    }
+    int bad = fprintf(f, "%s\n", psk) < 0;
+    bad |= fclose(f) != 0;
+    if (bad || rename(tmp, path) != 0) {
+        LOGW(TAG, "cannot write %s: the Wi-Fi password is not kept for the next start", path);
+        remove(tmp);
     }
 }
 
-static void load_or_make_psk(struct cp_wireless *w, const char *state_dir)
+static int load_or_make_psk(struct cp_wireless *w, const char *state_dir)
 {
-    static const char alnum[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     char path[300];
     if (state_dir && state_dir[0]) {
         snprintf(path, sizeof(path), "%s/wifi_psk.txt", state_dir);
@@ -178,25 +231,18 @@ static void load_or_make_psk(struct cp_wireless *w, const char *state_dir)
                     memcpy(w->passphrase, line, n);
                     w->passphrase[n] = '\0';
                     fclose(f);
-                    return;
+                    return 0;
                 }
             }
             fclose(f);
         }
     }
-    uint8_t rnd[16];
-    rng_fill(w, rnd, sizeof(rnd));
-    for (int i = 0; i < 16; i++)
-        w->passphrase[i] = alnum[rnd[i] % (sizeof(alnum) - 1u)];
-    w->passphrase[16] = '\0';
-    if (state_dir && state_dir[0]) {
-        mkdir(state_dir, 0755);
-        FILE *f = fopen(path, "w");
-        if (f) {
-            fprintf(f, "%s\n", w->passphrase);
-            fclose(f);
-        }
+    if (make_psk(w, w->passphrase) != 0) {
+        w->passphrase[0] = '\0';
+        return -1; /* fail closed: no secure RNG means no passphrase, so the AP will not start */
     }
+    save_psk(state_dir, w->passphrase);
+    return 0;
 }
 
 /* ---- ap_mlme callbacks ---- */
@@ -285,12 +331,11 @@ static void *snd_thread_main(void *arg)
 }
 
 /* From the RX thread: a send under way for SND_STUCK_MS gets one line of the chip's TX queues, read while it waits. */
-static void snd_check_stuck(struct cp_wireless *w)
+static void snd_check_stuck(struct cp_wireless *w, uint64_t now)
 {
     char why[128];
     int dump = 0;
     pthread_mutex_lock(&w->snd_lock);
-    uint64_t now = mono_ms();
     if (w->snd_busy_since && !w->snd_busy_logged && now - w->snd_busy_since >= SND_STUCK_MS) {
         w->snd_busy_logged = 1;
         dump = 1;
@@ -331,9 +376,42 @@ static int cb_sta_media(void *user, uint8_t mac_id, int connected)
     return rtl8821c_sta_media_status(&w->rtl, mac_id, connected);
 }
 
+static void rx_batch_flush(struct cp_wireless *w)
+{
+    struct rx_eth_batch *b = w->rx_batch;
+    if (!b || b->count == 0)
+        return;
+    if (w->net)
+        cp_net_eth_rx_batch(w->net, b->ptrs, b->lens, b->count);
+    b->count = 0;
+}
+
+static uint8_t *cb_rx_eth_buf(void *user, size_t len)
+{
+    struct cp_wireless *w = user;
+    struct rx_eth_batch *b = w->rx_batch;
+    if (!b || len > RX_BATCH_FRAME_MAX)
+        return NULL;
+    if (b->count >= RX_BATCH_SLOTS)
+        rx_batch_flush(w);
+    return b->frames[b->count];
+}
+
 static void cb_rx_eth(void *user, const uint8_t *eth, size_t len)
 {
     struct cp_wireless *w = user;
+    struct rx_eth_batch *b = w->rx_batch;
+    if (b && len <= RX_BATCH_FRAME_MAX) {
+        if (b->count >= RX_BATCH_SLOTS)
+            rx_batch_flush(w);
+        uint8_t *dst = b->frames[b->count];
+        if (eth != dst)
+            memcpy(dst, eth, len);
+        b->ptrs[b->count] = dst;
+        b->lens[b->count] = len;
+        b->count++;
+        return;
+    }
     if (w->net)
         cp_net_eth_rx(w->net, eth, len);
 }
@@ -352,7 +430,12 @@ static int cb_beacon_changed(void *user)
 
 static void cb_rand(void *user, uint8_t *out, size_t len)
 {
-    rng_fill((struct cp_wireless *)user, out, len);
+    /* Callback type is void, so it cannot signal failure. Never leave the
+     * buffer uninitialised (that would leak stack memory into a nonce); zero it
+     * instead. In practice this path is unreachable once the AP is up, because
+     * a failed RNG at start leaves keys_ok false and the AP never starts. */
+    if (rng_fill((struct cp_wireless *)user, out, len) != 0)
+        memset(out, 0, len);
 }
 
 static void cb_sta_authorized(void *user, const uint8_t sta_mac[6])
@@ -389,6 +472,13 @@ static int cb_came(void *user)
 {
     struct cp_wireless *w = user;
     return w->cfg.airplay_came ? w->cfg.airplay_came(w->cfg.user) : 0;
+}
+
+static void cb_ctrl_unpublished(void *user)
+{
+    struct cp_wireless *w = user;
+    if (w->cfg.on_ctrl_unpublished)
+        w->cfg.on_ctrl_unpublished(w->cfg.user);
 }
 
 static void cb_progress(void *user, const char *text)
@@ -429,16 +519,22 @@ static void *tx_thread_main(void *arg)
             pthread_cond_wait(&w->tx_cond, &w->tx_lock);
         if (w->tx_count == 0)
             break;
-        struct tx_item item = w->txq[w->tx_head];
-        w->tx_head = (w->tx_head + 1u) % TX_QUEUE_SLOTS;
-        w->tx_count--;
+        /* Keep the slots counted while sending so net_tx_cb cannot overwrite them, avoiding a 1.6 KB struct copy per
+         * frame; drain a short burst under one rtl_lock without starving the RX thread. */
+        unsigned head = w->tx_head;
+        unsigned n = w->tx_count > 16u ? 16u : w->tx_count;
         pthread_mutex_unlock(&w->tx_lock);
 
         pthread_mutex_lock(&w->rtl_lock);
-        (void)ap_mlme_tx_eth(&w->mlme, item.data, item.len);
+        for (unsigned i = 0; i < n; i++) {
+            const struct tx_item *slot = &w->txq[(head + i) % TX_QUEUE_SLOTS];
+            (void)ap_mlme_tx_eth(&w->mlme, slot->data, slot->len);
+        }
         pthread_mutex_unlock(&w->rtl_lock);
 
         pthread_mutex_lock(&w->tx_lock);
+        w->tx_head = (head + n) % TX_QUEUE_SLOTS;
+        w->tx_count -= n;
     }
     pthread_mutex_unlock(&w->tx_lock);
     return NULL;
@@ -451,6 +547,7 @@ static void *rx_thread_main(void *arg)
     struct cp_wireless *w = arg;
     /* A transfer goes after the part of a packet the last one cut off (rtl8821c_rx_cut), kept at the start. */
     uint8_t *buf = malloc(RTL8821C_RX_KEEP_MAX + RTL_USB_MAX_BULK_SZ);
+    struct rx_eth_batch *batch = calloc(1, sizeof(*batch));
     size_t keep = 0;
     uint64_t last_tick = mono_ms();
     uint64_t last_rssi = last_tick;
@@ -459,51 +556,72 @@ static void *rx_thread_main(void *arg)
     uint64_t next_state = last_tick + 2000u;
     unsigned state_lines = 0;
     uint64_t ack_since = 0; /* when TCP data came in that may have an ACK not yet sent; 0: none */
-    if (!buf)
+    if (!buf) {
+        free(batch);
         return NULL;
+    }
+    w->rx_batch = batch;
     wireless_raise_prio("rx");
 
     int wait_ms = 250;
     while (!w->stop) {
-        int got = w->wlan_usb->bulk_in(w->wlan_usb, buf + keep, RTL_USB_MAX_BULK_SZ, wait_ms);
+        const uint8_t *rx_src = buf;
+        int got;
+        if (w->wlan_usb->bulk_in_view) {
+            const uint8_t *view = NULL;
+            got = w->wlan_usb->bulk_in_view(w->wlan_usb, &view, RTL_USB_MAX_BULK_SZ, wait_ms);
+            if (got > 0) {
+                if (keep == 0) {
+                    rx_src = view; /* fast path: parse straight from cached DMA view, zero copy */
+                } else {
+                    memcpy(buf + keep, view, (size_t)got);
+                    rx_src = buf;
+                }
+            }
+        } else {
+            got = w->wlan_usb->bulk_in(w->wlan_usb, buf + keep, RTL_USB_MAX_BULK_SZ, wait_ms);
+        }
         uint64_t now = mono_ms();
         if (got < 0) {
             LOGW(TAG, "RTL8821CU WLAN bulk IN ended (unplugged?)");
+            w->rx_ended = 1; /* nothing more comes from the phone: the session ends (cp_wireless_dongle_gone) */
             break;
         }
+        size_t len = keep + (size_t)(got > 0 ? got : 0), off = 0;
+        /* Hold rtl_lock once across the transfer's packets and ap_mlme_poll; decoded Ethernet frames accumulate in
+         * rx_batch and are handed to lwIP in one cp_net_eth_rx_batch() call after releasing rtl_lock. */
+        pthread_mutex_lock(&w->rtl_lock);
         if (got > 0) {
-            size_t len = keep + (size_t)got, off = 0;
             while (off + RTL8821C_RX_DESC_SZ <= len) {
                 struct rtl8821c_rx_info info;
                 size_t poff = 0, noff = 0;
-                if (rtl8821c_parse_rx_desc(buf + off, len - off, &info, &poff, &noff) != 0)
+                if (rtl8821c_parse_rx_desc(rx_src + off, len - off, &info, &poff, &noff) != 0)
                     break;
                 if (info.is_c2h) /* TX reports of frames sent to the phone, among others */
-                    rtl8821c_handle_c2h(&w->rtl, buf + off + poff, info.pkt_len);
+                    rtl8821c_handle_c2h(&w->rtl, rx_src + off + poff, info.pkt_len);
                 if (!info.is_c2h) {
-                    uint8_t fc = buf[off + poff];
+                    uint8_t fc = rx_src[off + poff];
                     rx_frames++;
                     rx_bad += info.crc32_err ? 1u : 0u;
                     rx_probes += (!info.crc32_err && fc == 0x40u) ? 1u : 0u;
                     rx_auth += (!info.crc32_err && fc == 0xb0u) ? 1u : 0u;
                 }
-                if (!info.is_c2h && !info.crc32_err) {
-                    pthread_mutex_lock(&w->rtl_lock);
-                    ap_mlme_rx_80211(&w->mlme, buf + off + poff, info.pkt_len, &info, now);
-                    pthread_mutex_unlock(&w->rtl_lock);
-                }
+                if (!info.is_c2h && !info.crc32_err)
+                    ap_mlme_rx_80211(&w->mlme, rx_src + off + poff, info.pkt_len, &info, now);
                 if (noff == 0)
                     break;
                 off += noff;
             }
-            keep = rtl8821c_rx_cut(buf, len, off, (size_t)got == RTL_USB_MAX_BULK_SZ);
-            if (keep)
-                memmove(buf, buf + off, keep);
         }
         /* Reorder holes timed out, the TIM bit off: and how long the next bulk IN may wait before that is due. */
-        pthread_mutex_lock(&w->rtl_lock);
         int due = ap_mlme_poll(&w->mlme, now);
         pthread_mutex_unlock(&w->rtl_lock);
+        if (got > 0) {
+            keep = rtl8821c_rx_cut(rx_src, len, off, (size_t)got == RTL_USB_MAX_BULK_SZ);
+            if (keep)
+                memmove(buf, rx_src + off, keep);
+        }
+        rx_batch_flush(w);
         wait_ms = (due < 0 || due > 250) ? 250 : (due < 1 ? 1 : due);
         if (cp_net_eth_acks_held(w->net)) {
             if (!ack_since)
@@ -515,7 +633,7 @@ static void *rx_thread_main(void *arg)
                 wait_ms = (int)ACK_QUIET_MS;
             }
         }
-        snd_check_stuck(w);
+        snd_check_stuck(w, now);
         if (now >= next_state) { /* 2 s after the start, every 10 s for two minutes, then once a minute */
             next_state = now + (++state_lines <= 12u ? 10000u : 60000u);
             struct ap_mlme_stats st;
@@ -575,6 +693,8 @@ static void *rx_thread_main(void *arg)
             pthread_mutex_unlock(&w->rtl_lock);
         }
     }
+    w->rx_batch = NULL;
+    free(batch);
     free(buf);
     return NULL;
 }
@@ -593,16 +713,77 @@ static void on_bt_rfcomm_closed(void *user, const char *peer_mac)
         w->cfg.on_rfcomm_closed(w->cfg.user, peer_mac);
 }
 
+/* From Bluetooth's event thread: only marked here, the key takes 0.3 s of the CPU (cp_wireless_rotate_if_paired). */
+static void on_bt_paired(void *user, const char *peer_mac)
+{
+    struct cp_wireless *w = user;
+    (void)peer_mac;
+    pthread_mutex_lock(&w->psk_lock);
+    w->psk_due = 1;
+    pthread_mutex_unlock(&w->psk_lock);
+    LOGI(TAG, "a phone paired: the Wi-Fi password is made anew before it is sent");
+}
+
+int cp_wireless_rotate_if_paired(struct cp_wireless *w)
+{
+    char psk[sizeof(w->passphrase)];
+    uint8_t pmk[sizeof(w->pmk)];
+    int due;
+    if (!w)
+        return 0;
+    pthread_mutex_lock(&w->psk_lock);
+    due = w->psk_due;
+    w->psk_due = 0;
+    pthread_mutex_unlock(&w->psk_lock);
+    if (!due)
+        return 0;
+    pthread_mutex_lock(&w->rtl_lock); /* the random generator is also the RX thread's (cb_rand) */
+    int rc = make_psk(w, psk);
+    pthread_mutex_unlock(&w->rtl_lock);
+    if (rc != 0 || ap_wpa2_pbkdf2_pmk(psk, w->ssid, pmk) != 0) {
+        LOGW(TAG, "new Wi-Fi password: %s failed, the old password stays until the next try",
+             rc != 0 ? "the random generator" : "making its WPA2 key");
+        memset(psk, 0, sizeof(psk));
+        pthread_mutex_lock(&w->psk_lock);
+        w->psk_due = 1; /* tried again before the next 0x5703 */
+        pthread_mutex_unlock(&w->psk_lock);
+        return -1;
+    }
+    pthread_mutex_lock(&w->rtl_lock);
+    ap_mlme_set_pmk(&w->mlme, pmk);
+    pthread_mutex_unlock(&w->rtl_lock);
+    memcpy(w->passphrase, psk, sizeof(w->passphrase));
+    memcpy(w->pmk, pmk, sizeof(w->pmk));
+    save_psk(w->cfg.state_dir, w->passphrase);
+    memset(psk, 0, sizeof(psk));
+    memset(pmk, 0, sizeof(pmk));
+    LOGI(TAG, "new Wi-Fi password made for the phone that paired");
+    return 1;
+}
+
 /* The random generator's seed (timer jitter, ~0.25 s on the CIC), the passphrase and the WPA2 key made of it (PBKDF2,
  * 0.3 s of the CPU): none needs the radio. */
 static void *keys_main(void *arg)
 {
     struct cp_wireless *w = arg;
-    if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy,
-                              (const unsigned char *)"bmw-cic-wifi", 12) == 0)
-        w->rng_ready = 1;
-    load_or_make_psk(w, w->cfg.state_dir);
-    w->keys_ok = ap_wpa2_pbkdf2_pmk(w->passphrase, w->ssid, w->pmk) == 0;
+    /* Seed the CTR_DRBG from the entropy source. On the CIC entropy comes from
+     * timer jitter and can be briefly unavailable, so retry a few times with a
+     * short wait before giving up, rather than ever falling back to a weak
+     * source. Needed at every start, a stored password or not: the GTK and
+     * the ANonces come from it too. */
+    for (int attempt = 0; attempt < 5 && !w->rng_ready; attempt++) {
+        if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy,
+                                  (const unsigned char *)"bmw-cic-wifi", 12) == 0) {
+            w->rng_ready = 1;
+            break;
+        }
+        {
+            struct timespec ts = {0, 200000000}; /* 0.2 s */
+            nanosleep(&ts, NULL);
+        }
+    }
+    w->keys_ok = load_or_make_psk(w, w->cfg.state_dir) == 0 &&
+                 ap_wpa2_pbkdf2_pmk(w->passphrase, w->ssid, w->pmk) == 0;
     return NULL;
 }
 
@@ -622,6 +803,7 @@ static void *bt_start_main(void *arg)
     bcfg.state_dir = w->cfg.state_dir;
     bcfg.on_rfcomm_ready = on_bt_rfcomm_ready;
     bcfg.on_rfcomm_closed = on_bt_rfcomm_closed;
+    bcfg.on_paired = on_bt_paired;
     bcfg.user = w;
     bcfg.closed = 1;
     w->bt = bt_stack_start(w->bt_usb, &bcfg);
@@ -671,6 +853,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     pthread_cond_init(&w->tx_cond, NULL);
     pthread_mutex_init(&w->snd_lock, NULL);
     pthread_cond_init(&w->snd_cond, NULL);
+    pthread_mutex_init(&w->psk_lock, NULL);
 
     mbedtls_entropy_init(&w->entropy);
     mbedtls_ctr_drbg_init(&w->drbg);
@@ -721,7 +904,8 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     memcpy(mcfg.bssid, w->bssid, 6);
     snprintf(mcfg.ssid, sizeof(mcfg.ssid), "%s", w->ssid);
     memcpy(mcfg.pmk, w->pmk, sizeof(mcfg.pmk));
-    rng_fill(w, mcfg.gtk, sizeof(mcfg.gtk));
+    if (rng_fill(w, mcfg.gtk, sizeof(mcfg.gtk)) != 0)
+        goto fail;
     mcfg.channel = w->channel;
     mcfg.bw_mhz = w->bw_mhz;
     mcfg.sta_idle_timeout_ms = 15000;
@@ -734,6 +918,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     mops.sta_ra_init = cb_sta_ra;
     mops.sta_media_status = cb_sta_media;
     mops.rx_eth = cb_rx_eth;
+    mops.rx_eth_buf = cb_rx_eth_buf;
     mops.rand_bytes = cb_rand;
     mops.on_sta_authorized = cb_sta_authorized;
     mops.on_sta_disconnected = cb_sta_disconnected;
@@ -819,6 +1004,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     ccfg.has_address = cb_has_address;
     ccfg.came = cb_came;
     ccfg.on_progress = cb_progress;
+    ccfg.unpublished = cb_ctrl_unpublished;
     ccfg.user = w;
     w->ctrl = cp_ctrl_start(&ccfg);
     if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
@@ -923,6 +1109,9 @@ void cp_wireless_stop(struct cp_wireless *w)
     pthread_cond_destroy(&w->snd_cond);
     pthread_mutex_destroy(&w->snd_lock);
     pthread_mutex_destroy(&w->rtl_lock);
+    pthread_mutex_destroy(&w->psk_lock);
+    memset(w->passphrase, 0, sizeof(w->passphrase));
+    memset(w->pmk, 0, sizeof(w->pmk));
     free(w);
 }
 
@@ -942,10 +1131,51 @@ const char *cp_wireless_ipv6(const struct cp_wireless *w)
     return (w && w->net) ? cp_net_eth_ipv6_text(w->net) : "";
 }
 int cp_wireless_channel(const struct cp_wireless *w) { return w ? (int)w->channel : 36; }
+int cp_wireless_dongle_gone(const struct cp_wireless *w) { return w ? w->rx_ended : 0; }
 
 int cp_wireless_page_phone(struct cp_wireless *w, int force)
 {
     return (w && w->bt) ? bt_stack_page_bonded(w->bt, force) : -1;
+}
+
+int cp_wireless_recall(struct cp_wireless *w, const char *peer_mac, int force)
+{
+    return (w && w->bt) ? bt_stack_recall(w->bt, peer_mac, force) : -1;
+}
+
+void cp_wireless_recall_hold(struct cp_wireless *w, int off)
+{
+    if (w && w->bt)
+        bt_stack_recall_hold(w->bt, off);
+}
+
+int cp_wireless_relink(struct cp_wireless *w, const char *peer_mac, int force)
+{
+    uint8_t sta[6];
+    char on_wifi[18];
+    int here, rc;
+    if (!w || !w->bt)
+        return -2;
+    pthread_mutex_lock(&w->rtl_lock);
+    here = w->mlme.sta_assoc;
+    memcpy(sta, w->mlme.sta_mac, 6);
+    pthread_mutex_unlock(&w->rtl_lock);
+    if (!here || !bt_stack_peer_by_wifi(w->bt, sta, on_wifi))
+        on_wifi[0] = '\0';
+    if (on_wifi[0] && peer_mac && peer_mac[0] && strcmp(on_wifi, peer_mac) != 0) {
+        LOGI(TAG, "calling the phone again: not now (another phone is on our Wi-Fi)");
+        return -1;
+    }
+    rc = bt_stack_relink(w->bt, peer_mac && peer_mac[0] ? peer_mac : on_wifi, force);
+    if (rc == 0 && here) {
+        pthread_mutex_lock(&w->rtl_lock);
+        if (w->mlme.sta_assoc && memcmp(w->mlme.sta_mac, sta, 6) == 0) {
+            LOGI(TAG, "the phone's Wi-Fi association is ended too: the call brings it back for CarPlay");
+            ap_mlme_deauth_sta(&w->mlme, 3u /* leaving */);
+        }
+        pthread_mutex_unlock(&w->rtl_lock);
+    }
+    return rc;
 }
 
 void cp_wireless_drop_bt(struct cp_wireless *w)
@@ -964,4 +1194,36 @@ void cp_wireless_clear_manual_disconnect(struct cp_wireless *w)
 {
     if (w && w->bt)
         bt_stack_clear_manual_disconnect(w->bt);
+}
+
+void cp_wireless_phones(struct cp_wireless *w, const char *session_peer)
+{
+    uint8_t out[AP_SHUT_OUT_MAX][6];
+    int n;
+    if (!w || !w->bt)
+        return;
+    bt_stack_hold(w->bt, session_peer);
+    n = bt_stack_shut_out(w->bt, session_peer, out, AP_SHUT_OUT_MAX);
+    if (n == w->shut_out_n && memcmp(out, w->shut_out, (size_t)n * 6u) == 0)
+        return;
+    memcpy(w->shut_out, out, (size_t)n * 6u);
+    w->shut_out_n = n;
+    pthread_mutex_lock(&w->rtl_lock);
+    ap_mlme_shut_out(&w->mlme, out, n);
+    pthread_mutex_unlock(&w->rtl_lock);
+}
+
+void cp_wireless_phone_used(struct cp_wireless *w, const char *peer_mac, const uint8_t *sta)
+{
+    if (!w || !w->bt)
+        return;
+    bt_stack_mark_used(w->bt, peer_mac);
+    if (sta)
+        bt_stack_learn_wifi(w->bt, peer_mac, sta);
+}
+
+int cp_wireless_phone_by_wifi(struct cp_wireless *w, const uint8_t sta[6], char out[18])
+{
+    out[0] = '\0';
+    return w && w->bt ? bt_stack_peer_by_wifi(w->bt, sta, out) : 0;
 }

@@ -16,6 +16,8 @@
 #include "ap_internal.h"
 #include "input_latency.h"
 
+extern void ap_net_set_bulk_rx(int fd);
+
 #define TAG "ap-screen"
 
 #define HEADER_LEN 128
@@ -113,6 +115,7 @@ static bool read_full(struct ap_screen *sc, uint8_t *buf, size_t len, uint64_t *
                       ? sc->session->server->cfg.screen_idle_timeout_ms
                       : 0;
     size_t got = 0;
+    bool got_any = false;
     while (got < len) {
         if (atomic_load(&sc->closed))
             return false;
@@ -120,8 +123,9 @@ static bool read_full(struct ap_screen *sc, uint8_t *buf, size_t len, uint64_t *
         if (n == AP_NET_CLOSED)
             return false;
         if (n == AP_NET_TIMEOUT) {
-            if (atomic_load(&sc->session->screen_taken)) {
+            if (atomic_load(&sc->session->screen_taken) || got_any) {
                 *last_rx_ns = ap_monotonic_ns();
+                got_any = false;
             } else if (idle_ms > 0 &&
                        ap_monotonic_ns() - *last_rx_ns >= (uint64_t)idle_ms * 1000000ull) {
                 if (reason)
@@ -130,9 +134,11 @@ static bool read_full(struct ap_screen *sc, uint8_t *buf, size_t len, uint64_t *
             }
             continue;
         }
-        *last_rx_ns = ap_monotonic_ns();
+        got_any = true;
         got += (size_t)n;
     }
+    if (idle_ms > 0 && got_any)
+        *last_rx_ns = ap_monotonic_ns();
     return true;
 }
 
@@ -317,6 +323,7 @@ static void *screen_main(void *arg)
         return NULL;
     sc->fd = fd;
     ap_net_tcp_tune(fd);
+    ap_net_set_bulk_rx(fd);
     LOGI(TAG, "screen stream type=%d connected", sc->type);
     uint64_t last_rx_ns = ap_monotonic_ns();
 

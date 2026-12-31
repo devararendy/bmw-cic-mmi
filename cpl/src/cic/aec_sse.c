@@ -242,6 +242,8 @@ static void sse_close(struct aec *a)
         return;
     if (a->h)
         S.deinit(&a->h, &a->res);
+    if (S.fast)                             /* work the changed library left for its next frame goes with this instance */
+        aec_sse_fast_forget();
     free(a);
 }
 
@@ -255,6 +257,8 @@ static struct aec *sse_open_with(int filt)
     a = calloc(1, sizeof(*a));
     if (!a)
         return NULL;
+    if (S.fast)                             /* nothing left over from an instance before this one */
+        aec_sse_fast_forget();
     err[0] = 0;
     rc = S.create(&a->h, err);
     if (rc) {

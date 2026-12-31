@@ -32,6 +32,11 @@ struct rtl_usb {
      * Returns >0 byte count, 0 on timeout, -1 on fatal error / unplugged. */
     int (*bulk_in)(struct rtl_usb *u, uint8_t *buf, size_t cap, int timeout_ms);
 
+    /* Optional zero-copy Bulk IN (up to cap <= RTL_USB_MAX_BULK_SZ bytes).
+     * When non-NULL, returns >0 with *data pointing to read-only cached DMA memory valid until the
+     * next bulk_in / bulk_in_view call, 0 on timeout, -1 on fatal error / unplugged. */
+    int (*bulk_in_view)(struct rtl_usb *u, const uint8_t **data, size_t cap, int timeout_ms);
+
     void (*close)(struct rtl_usb *u);
 };
 

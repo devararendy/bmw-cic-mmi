@@ -60,7 +60,7 @@ struct rtl8821c_dev {
     uint16_t h2c_pkt_seq; /* 32-byte H2C packets sent */
     unsigned io_errors;   /* register transfers that failed */
     int efuse_from_file;  /* the EFUSE came from the kept copy, checked against the chip */
-    uint8_t rx_agg_enable; /* 1 (rtl8821c_boot) = several packets per bulk IN (size 3, mac_init); 0 = one per transfer */
+    uint8_t rx_agg_enable; /* 1 (rtl8821c_boot) = several packets per bulk IN (size 4, mac_init); 0 = one per transfer */
     const char *failed;   /* the init step that failed, or NULL */
     int ap_running;
     uint8_t channel;

@@ -442,19 +442,54 @@ static err_t netif_setup(struct netif *netif)
 /* ---------------- RX ---------------- */
 
 /* Core lock held. reader_input: the NCM reader is handing a transfer's frames to lwIP (rx_deliver), so its
- * flush_acks follows. */
+ * flush_acks follows. eth_input: the wireless netif (cp_net_eth) is delivering frames, acknowledging every
+ * CP_NET_ETH_ACK_EVERY in-order segments plus its quiet flush (ACK_QUIET_MS). */
+#define CP_NET_ETH_ACK_EVERY 8u
 static int reader_input;
+static int eth_input;
+static unsigned eth_ack_seg;
 
-void cp_net_ack_hook(struct tcp_pcb *pcb)
+void cp_net_eth_input_set(int active)
 {
-    /* Only for frames from the reader: another netif's (the host tests' loopback) has no flush after it, and keeps
-     * lwIP's own rule. */
-    if (reader_input)
+    eth_input = active;
+}
+
+void cp_net_eth_ack_reset(void)
+{
+    eth_ack_seg = 0;
+}
+
+void cp_net_ack_hook(struct tcp_pcb *pcb, const struct tcp_hdr *hdr, const struct pbuf *p)
+{
+    int defer_wake = 0;
+    if (reader_input) {
         tcp_clear_flags(pcb, TF_ACK_DELAY);             /* only marked: flush_acks sends it at the transfer's end */
+        defer_wake = 1;
+    } else if (eth_input) {
+        /* Wireless: acknowledge every CP_NET_ETH_ACK_EVERY in-order segments (~11.5 KB, 18% of TCP_WND),
+         * with burst tails flushed by cp_net_eth_flush_acks() once the radio is quiet. */
+        if (++eth_ack_seg >= CP_NET_ETH_ACK_EVERY) {
+            eth_ack_seg = 0;
+            tcp_set_flags(pcb, TF_ACK_DELAY);           /* tcp_ack() promotes to TF_ACK_NOW: send now */
+        } else {
+            tcp_clear_flags(pcb, TF_ACK_DELAY);         /* tcp_ack() only marks TF_ACK_DELAY */
+        }
+        defer_wake = 1;
+    }
+    /* For bulk-coalesced TCP sockets (ap_screen), defer waking the consumer on full-size non-PSH
+     * segments while no out-of-order queue is pending; PSH, short segments, FIN/RST, the batch
+     * threshold, and the transfer/quiet flush all wake immediately. */
+    if (defer_wake && p->tot_len >= 1200u && pcb->ooseq == NULL &&
+        (TCPH_FLAGS(hdr) & (TCP_PSH | TCP_FIN | TCP_RST)) == 0)
+        cp_lwip_mbox_defer_next(1);
+    else
+        cp_lwip_mbox_defer_next(0);
 }
 
 /* Every checksum lwIP computes (LWIP_CHKSUM in lwipopts.h). Those of 512 bytes or more (received and sent data,
- * not headers) are timed for the timing net rx line; under the core lock, as all of lwIP. */
+ * not headers) are timed for the wired NCM timing net rx line when INFO logging is on; skipped on wireless or
+ * with logging off so cp_cycles_ns() is not read when nothing consumes chk_ns. */
+static volatile int ncm_active;
 static uint64_t chk_ns;
 static unsigned long long chk_bytes;
 
@@ -462,7 +497,7 @@ u16_t cp_lwip_chksum(const void *dataptr, int len)
 {
     uint64_t t0;
     u16_t sum;
-    if (len < 512)
+    if (len < 512 || !ncm_active || !CP_LOG_ON(CP_LOG_INFO))
         return lwip_standard_chksum(dataptr, len);
     t0 = cp_cycles_ns();
     sum = lwip_standard_chksum(dataptr, len);
@@ -514,6 +549,7 @@ static void rx_deliver(struct cp_net *n, int last, unsigned in_xfer)
         } else {
             n->rx_frames++;
         }
+        cp_lwip_mbox_defer_next(0);
         now = cp_cycles_ns();
         n->rxt.kind_ns[kind] += cp_cycles_diff(now, prev);
         n->rxt.kind_n[kind]++;
@@ -524,6 +560,8 @@ static void rx_deliver(struct cp_net *n, int last, unsigned in_xfer)
         n->ack_origin = ACK_FLUSH;
         flush_acks();
     }
+    if (last)
+        cp_lwip_mbox_flush_deferred();
     n->ack_origin = ACK_OTHER;
     t2 = cp_cycles_ns();
     if (flush) {
@@ -1022,6 +1060,7 @@ struct cp_net *cp_net_start(struct cp_usb_ncm *ncm, char *address, size_t size)
         return NULL;
     }
     n->reader_running = 1;
+    ncm_active = 1;
     snprintf(address, size, "%s", text);
     LOGI(TAG, "NCM interface up: mtu %u", n->netif.mtu);
     return n;
@@ -1036,6 +1075,7 @@ void cp_net_stop(struct cp_net *n)
 {
     if (!n)
         return;
+    ncm_active = 0;
     n->stop = 1;
     if (n->reader_running)
         pthread_join(n->reader, NULL);

@@ -38,6 +38,7 @@ struct tcp_flow {
 struct tcp_track {
     struct tcp_flow f[TCP_FLOWS];
     unsigned long clock;
+    int last; /* most recently matched slot, checked first */
 };
 
 struct cp_net_eth {
@@ -110,13 +111,25 @@ static int tcp_track_seg(struct tcp_track *tr, const uint8_t *f, size_t len)
     int r = 0;
     if (!tcp_seg(f, len, key, &seq, &span) || span == 0)
         return 2;
-    for (int i = 0; i < TCP_FLOWS; i++) {
-        if (tr->f[i].used && memcmp(tr->f[i].key, key, sizeof(key)) == 0) {
-            fl = &tr->f[i];
-            break;
+    if (tr->f[tr->last].used && memcmp(tr->f[tr->last].key + 33, key + 33, 4) == 0 &&
+        memcmp(tr->f[tr->last].key, key, 33) == 0) {
+        fl = &tr->f[tr->last];
+    } else {
+        int fl_idx = 0;
+        for (int i = 0; i < TCP_FLOWS; i++) {
+            if (tr->f[i].used && memcmp(tr->f[i].key + 33, key + 33, 4) == 0 &&
+                memcmp(tr->f[i].key, key, 33) == 0) {
+                fl = &tr->f[i];
+                fl_idx = i;
+                break;
+            }
+            if (!tr->f[i].used || (lru->used && tr->f[i].stamp < lru->stamp))
+                lru = &tr->f[i];
         }
-        if (!tr->f[i].used || (lru->used && tr->f[i].stamp < lru->stamp))
-            lru = &tr->f[i];
+        if (fl)
+            tr->last = fl_idx;
+        else
+            tr->last = (int)(lru - tr->f);
     }
     if (!fl) {
         fl = lru;
@@ -209,13 +222,19 @@ static err_t eth_link_output(struct netif *netif, struct pbuf *p)
 {
     struct cp_net_eth *e = netif->state;
     uint8_t buf[ETH_MAX_FRAME];
+    const uint8_t *frame;
     if (p->tot_len > sizeof(buf)) {
         e->tx_failed++;
         return ERR_IF;
     }
-    pbuf_copy_partial(p, buf, p->tot_len, 0);
-    log_frame(&e->tx_logged, "to the phone:", buf, p->tot_len);
-    switch (tcp_track_seg(&e->tx_track, buf, p->tot_len)) {
+    if (!p->next) {
+        frame = (const uint8_t *)p->payload;
+    } else {
+        pbuf_copy_partial(p, buf, p->tot_len, 0);
+        frame = buf;
+    }
+    log_frame(&e->tx_logged, "to the phone:", frame, p->tot_len);
+    switch (tcp_track_seg(&e->tx_track, frame, p->tot_len)) {
     case -1:
         e->tx_tcp_again++;
         /* fall through */
@@ -226,7 +245,7 @@ static err_t eth_link_output(struct netif *netif, struct pbuf *p)
     default:
         break;
     }
-    if (!e->cfg.tx || e->cfg.tx(e->cfg.tx_user, buf, p->tot_len) != 0) {
+    if (!e->cfg.tx || e->cfg.tx(e->cfg.tx_user, frame, p->tot_len) != 0) {
         e->tx_failed++;
         return ERR_IF;
     }
@@ -243,6 +262,11 @@ static err_t eth_netif_init(struct netif *netif)
     memcpy(netif->hwaddr, e->cfg.mac, 6);
     netif->mtu = e->cfg.mtu ? e->cfg.mtu : 1500;
     netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_MLD6;
+    /* 802.11 hardware CRC-32 FCS + WPA2 CCMP MIC + USB CRC-16 already verify frame integrity,
+     * and media streams verify Poly1305 AEAD. Skip redundant software RX TCP/UDP payload
+     * checksumming while keeping IP header, ICMP/ICMPv6, and all TX checksum generation on. */
+    NETIF_SET_CHECKSUM_CTRL(netif, (u16_t)(NETIF_CHECKSUM_ENABLE_ALL &
+                                           ~(NETIF_CHECKSUM_CHECK_TCP | NETIF_CHECKSUM_CHECK_UDP)));
     netif->output = etharp_output;
     netif->output_ip6 = ethip6_output;
     netif->linkoutput = eth_link_output;
@@ -322,6 +346,23 @@ static void flush_tcp_acks(void)
     }
 }
 
+static void deliver_batch(struct cp_net_eth *e, struct pbuf **q, size_t nq)
+{
+    LOCK_TCPIP_CORE();
+    cp_net_eth_input_set(1);
+    for (size_t j = 0; j < nq; j++) {
+        if (e->netif.input(q[j], &e->netif) != ERR_OK) {
+            pbuf_free(q[j]);
+            e->rx_dropped++;
+        } else {
+            e->rx_frames++;
+        }
+        cp_lwip_mbox_defer_next(0);
+    }
+    cp_net_eth_input_set(0);
+    UNLOCK_TCPIP_CORE();
+}
+
 void cp_net_eth_rx_batch(struct cp_net_eth *e, const uint8_t *const *frames, const size_t *lens,
                          size_t count)
 {
@@ -366,31 +407,12 @@ void cp_net_eth_rx_batch(struct cp_net_eth *e, const uint8_t *const *frames, con
         pbuf_take(p, frame, (u16_t)len);
         q[nq++] = p;
         if (nq == 32) {
-            LOCK_TCPIP_CORE();
-            for (size_t j = 0; j < nq; j++) {
-                if (e->netif.input(q[j], &e->netif) != ERR_OK) {
-                    pbuf_free(q[j]);
-                    e->rx_dropped++;
-                } else {
-                    e->rx_frames++;
-                }
-            }
-            UNLOCK_TCPIP_CORE();
+            deliver_batch(e, q, nq);
             nq = 0;
         }
     }
-    if (nq > 0) {
-        LOCK_TCPIP_CORE();
-        for (size_t j = 0; j < nq; j++) {
-            if (e->netif.input(q[j], &e->netif) != ERR_OK) {
-                pbuf_free(q[j]);
-                e->rx_dropped++;
-            } else {
-                e->rx_frames++;
-            }
-        }
-        UNLOCK_TCPIP_CORE();
-    }
+    if (nq > 0)
+        deliver_batch(e, q, nq);
 }
 
 int cp_net_eth_acks_held(const struct cp_net_eth *e)
@@ -404,7 +426,9 @@ void cp_net_eth_flush_acks(struct cp_net_eth *e)
         return;
     e->acks_held = 0;
     LOCK_TCPIP_CORE();
+    cp_net_eth_ack_reset();
     flush_tcp_acks();
+    cp_lwip_mbox_flush_deferred();
     UNLOCK_TCPIP_CORE();
 }
 
