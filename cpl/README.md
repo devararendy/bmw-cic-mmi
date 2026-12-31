@@ -112,7 +112,7 @@ If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_h
 
 ## Android screen (`CPLSET/android.txt`)
 
-Experimental; tried in one car (E84) with a Redmi Note 8 (Android 15) and a Galaxy S25 Edge (Android 17). The Multimedia entry **Android Screen** shows an Android phone's screen with its
+Used for over a week in one car (E84), with a Redmi Note 8 (Android 15) and a Galaxy S25 Edge (Android 17). The Multimedia entry **Android Screen** shows an Android phone's screen with its
 sound, over the glovebox USB port, and the iDrive controller operates it. The phone runs the server part of
 [scrcpy](https://github.com/Genymobile/scrcpy) 5.1 (`CPL/scrcpy-server` on the stick); nothing is installed on it. It needs
 Android 11 or later for the sound, 10 or later for the car's own display.

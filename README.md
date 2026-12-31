@@ -17,7 +17,7 @@ This is a fork of [wdijahah/bmw-cic-mmi](https://github.com/wdijahah/bmw-cic-mmi
 
 ## Features
 
-| | Apple CarPlay | Android Screen (**experimental**) | Android Auto |
+| | Apple CarPlay | Android Screen | Android Auto |
 | --- | --- | --- | --- |
 | Shows | CarPlay | The phone's own apps, on a display of their own | Android Auto |
 | Connection | USB, or wireless with an [RTL8821CU dongle](cpl/README.md#wireless) | USB | USB |
@@ -43,7 +43,8 @@ installed on the phone.
 - **Keys:** BACK is back, MENU is the phone's home, and the skip keys change tracks.
 - **Keyboard:** the phone's keyboard opens on the CIC.
 - **Phone:** its own screen goes dark by itself and comes back when you disconnect.
-- **Limits:** protected video (Netflix and others) stays black. Tried in one car, with a Galaxy S25 Edge and a Redmi Note 8.
+- **Limits:** protected video (Netflix and others) stays black. Used for over a week in one car, with a
+  Galaxy S25 Edge and a Redmi Note 8; other phones and cars are untried.
 
 ![The Android Screen page: Connect, Disconnect and the status line](docs/images/android-screen-menu.jpg)
 
