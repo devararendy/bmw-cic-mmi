@@ -1962,12 +1962,16 @@ static void *worker(void *arg)
     } else {
         status(cp_usb_qnx_dead() ? CPL_MSG_USB_RESTARTING : CPL_MSG_CONNECT_USB);
         cp_usb_qnx_on_restart(on_usb_restart);
-        if (usb_iphone_open(NULL, CPL_STATE_DIR, 30000, &usb) < 0) {
-            snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_NO_IPHONE);
-            status(CPL_MSG_NO_IPHONE);
+        int urc = usb_iphone_open(NULL, CPL_STATE_DIR, 30000, &usb);
+        if (urc < 0) {
+            int denied = urc == USB_IPHONE_ERR_DENIED;
+            snprintf(g_result, sizeof(g_result), "%s",
+                     denied ? CPL_MSG_RESULT_PAIRING_DENIED : CPL_MSG_RESULT_NO_IPHONE);
+            status(denied ? CPL_MSG_PAIRING_DENIED : CPL_MSG_NO_IPHONE);
             goto stop;
         }
         usb_open = 1;
+        status(CPL_MSG_STATE_WAITING);
 
         struct iap2_wired_config wc;
         memset(&wc, 0, sizeof(wc));
@@ -2246,6 +2250,7 @@ int cicplay_busy(void) { return g_busy; }
 int cicplay_stopping(void) { return g_stop; }
 
 /* The returned text may change under the caller; CPPlugin copies it at once. */
+void cicplay_set_status(const char *s) { status(s); }
 const char *cicplay_status(void) { return g_status; }
 const char *cicplay_result(void) { return g_result; }
 

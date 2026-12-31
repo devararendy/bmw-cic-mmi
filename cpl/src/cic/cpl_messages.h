@@ -127,6 +127,12 @@
 #define CPL_MSG_STATE_RUNNING "CarPlay running"
 #define CPL_MSG_STATE_DISCONNECTED "iPhone disconnected"
 #define CPL_MSG_USB_RESTARTING "Restarting USB..."
+#define CPL_MSG_PAIRING_START "Pairing iPhone..."
+#define CPL_MSG_PAIRING_UNLOCK "Unlock iPhone"
+#define CPL_MSG_PAIRING_TRUST "Tap Trust on iPhone"
+#define CPL_MSG_PAIRING_DENIED "User denied pairing"
+#define CPL_MSG_RESULT_PAIRING_DENIED "User denied pairing"
+#define CPL_MSG_STEP_SLOW "Slow: Disconnect and replug"   /* one step takes much longer than it should */
 #define CPL_MSG_NO_IPHONE "No iPhone"
 #define CPL_MSG_MFI_MISSING "Invalid Certificate" /* MFi identity missing or not matching */
 #define CPL_MSG_NO_DSP_ROUTE "No picture: no DSP route"

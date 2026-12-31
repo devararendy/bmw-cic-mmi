@@ -2783,6 +2783,46 @@ static void aux_ensure() {
 typedef char cpl_notes_fit_in_64[(sizeof(CPL_MSG_NOTE_NO_CAMERA_GUARD) <= 64 && sizeof(CPL_MSG_NOTE_MIC_REFUSED) <= 64 &&
                                   sizeof(CPL_MSG_NOTE_SOUND_LOST) <= 64 && sizeof(CPL_MSG_NOTE_DECODER_NO_START) <= 64 &&
                                   sizeof(CPL_MSG_NOTE_DECODER_FAILED) <= 64) ? 1 : -1];
+/* How far a start is, by the status text: "Pairing iPhone... | 30% (12 s)". 0: no start is under way (or the picture is
+ * up). The seconds are this step's and counted by the poll thread: they go on while the CIC works, and tell a slow step
+ * from a frozen page. A step that ends by itself (its own timeout) or waits for the user never says "slow". */
+struct start_step { const char* text; unsigned char percent, slow_s; };
+static const start_step kSteps[] = {
+    {CPL_MSG_CONNECT_USB, 10, 0}, {CPL_MSG_USB_RESTARTING, 10, 0}, {CPL_MSG_PAIRING_START, 20, 90},
+    {CPL_MSG_PAIRING_UNLOCK, 30, 0}, {CPL_MSG_PAIRING_TRUST, 40, 0}, {CPL_MSG_STATE_WAITING, 50, 0},
+    {CPL_MSG_STATE_CONNECTED, 60, 45}, {CPL_MSG_STATE_VERIFIED, 70, 45}, {CPL_MSG_STATE_SETTING_UP, 80, 45},
+    {CPL_MSG_STATE_RUNNING, 90, 45},
+    {CPL_MSG_WL_STARTING, 10, 0}, {CPL_MSG_WL_WAITING, 20, 0}, {CPL_MSG_WL_BT_CONNECTED, 30, 0},
+    {CPL_MSG_WL_JOINED, 40, 0}, {CPL_MSG_WL_HAS_ADDRESS, 50, 0}, {CPL_MSG_WL_ASKING, 50, 0},
+    {CPL_MSG_AND_CONNECT_PHONE, 10, 0}, {CPL_MSG_AND_KEY, 20, 90}, {CPL_MSG_AND_FOUND, 40, 45},
+    {CPL_MSG_AND_ALLOW, 50, 0}, {CPL_MSG_AND_STARTING, 70, 45}, {CPL_MSG_AND_RUNNING, 90, 45},
+};
+static void status_show(void* app, const char* cp);
+static const start_step* g_step = 0;     /* poll thread */
+static long g_step_ms = 0;
+static const start_step* step_of(const char* text, int shown) {
+    for (const start_step* s = kSteps; !shown && s < kSteps + sizeof kSteps / sizeof kSteps[0]; ++s)
+        if (str_eq(text, s->text)) return s;
+    return 0;
+}
+static unsigned step_text(char* line, unsigned n, const start_step* s, unsigned secs) {
+    n = put_int(line, put_str(line, n, " | "), s->percent);
+    n = put_str(line, n, "%");
+    if (secs >= 3) { n = put_int(line, put_str(line, n, " ("), (int)secs); n = put_str(line, n, " s)"); }
+    if (s->slow_s && secs >= s->slow_s) n = put_str(line, n, " | " CPL_MSG_STEP_SLOW);
+    return n;
+}
+/* The status with the start's progress: the session's poll thread only, once a second. */
+static void status_show_step(void* app, const char* cp) {
+    const start_step* s = step_of(cp, g_session_shown);
+    long now = mono_ms();
+    if (s != g_step) { g_step = s; g_step_ms = now; }
+    if (!s) { status_show(app, cp); return; }
+    char t[160];   /* a step's text (< 40) + 12 + 14 + 3 + the slow note (< 40) */
+    unsigned n = put_str(t, 0, cp);
+    t[step_text(t, n, s, (unsigned)((unsigned long)(now - g_step_ms) / 1000))] = 0;
+    status_show(app, t);
+}
 static void status_show(void* app, const char* cp) {
     char line[480], v[160];   /* cp (< 160) + " | " + v (< 160) + " | " + two notes (< 64 each) */
     pthread_mutex_lock(g_auto_mtx); copy_str(v, g_auto_text, sizeof v); pthread_mutex_unlock(g_auto_mtx);
@@ -2821,7 +2861,7 @@ static void* cp_poll_thread(void*) {
     int live_req = 0, dsp_ok = 0, hidden_req = 0, aux_wait_said = 0, prep_posted = 0;
     long pic_ms = 0;
     clog(g_and_session ? "=== Android session ===" : "=== CarPlay session ===");
-    g_aux = 0;
+    g_aux = 0; g_step = 0;
     aux_start();                                 /* first: it runs while the DSP link, the probe and the phone do */
     int ahead = prep_take();
     dsp_ok = (ahead & PREP_DSP) || dsp_patch_ensure();
@@ -2838,7 +2878,7 @@ static void* cp_poll_thread(void*) {
         }
         poll_wait(g_live_user && !live_req && !(g_cp_video() && g_aux));
         aux_ensure();
-        status_show(app, snap(g_cp_status(), st, sizeof st));
+        status_show_step(app, snap(g_cp_status(), st, sizeof st));
         int want = g_live_user;
         /* The player ended by itself while the user was away (another source picked,
            the sink taken, an error): nothing is requested any more. */

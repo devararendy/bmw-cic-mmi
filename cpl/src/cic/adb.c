@@ -17,6 +17,12 @@
 #include "mbedtls/rsa.h"
 
 #include "cp_log.h"
+#include "wired/rsa_keygen.h"
+#ifdef __QNXNTO__
+#include <pthread.h>
+#include <sched.h>
+#define KEYGEN_PRIO 8   /* as lockdown.c: below io-usb and HmiMain, whose watchdog restarts the CIC otherwise */
+#endif
 
 #define TAG "adb"
 
@@ -156,6 +162,15 @@ enum adb_end adb_key_prepare(struct adb *a)
         return ADB_OK;
     }
     LOGI(TAG, "no key yet: making one");
+#ifdef __QNXNTO__
+    int policy = 0, lowered = 0;
+    struct sched_param was;
+    if (pthread_getschedparam(pthread_self(), &policy, &was) == 0 && was.sched_priority > KEYGEN_PRIO) {
+        struct sched_param low = was;
+        low.sched_priority = KEYGEN_PRIO;
+        lowered = pthread_setschedparam(pthread_self(), policy, &low) == 0;
+    }
+#endif
     mbedtls_entropy_init(&ent);
     mbedtls_ctr_drbg_init(&r.drbg);
     r.cancelled = a->cancelled;
@@ -163,7 +178,11 @@ enum adb_end adb_key_prepare(struct adb *a)
     if (rc == 0)
         rc = mbedtls_pk_setup(&a->pk, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA));
     if (rc == 0)
-        rc = mbedtls_rsa_gen_key(mbedtls_pk_rsa(a->pk), rng_get, &r, RSA_BYTES * 8, 65537);
+        rc = cp_rsa_gen_key_2048(mbedtls_pk_rsa(a->pk), rng_get, &r);
+#ifdef __QNXNTO__
+    if (lowered)
+        (void)pthread_setschedparam(pthread_self(), policy, &was);
+#endif
     mbedtls_ctr_drbg_free(&r.drbg);
     mbedtls_entropy_free(&ent);
     if (rc != 0) {

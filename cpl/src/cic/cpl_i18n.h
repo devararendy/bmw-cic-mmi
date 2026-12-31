@@ -161,6 +161,12 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_WL_HAS_ADDRESS, "CarPlay wird gesucht...|À la recherche de CarPlay...|Cerco CarPlay...|Localizando CarPlay...|Zoeken naar CarPlay...|À procura do CarPlay...|Szukam CarPlay..."},
     {CPL_MSG_WL_NOT_STARTED, "CarPlay ist nicht gestartet|CarPlay ne s'est pas lancé|CarPlay non è partito|CarPlay no arrancó|CarPlay is niet gestart|O CarPlay não arrancou|CarPlay nie wystartował"},
     {CPL_MSG_WL_ASKING, "CarPlay auf dem iPhone wird gestartet...|Lancement de CarPlay sur l'iPhone...|Avvio CarPlay sull'iPhone...|Abriendo CarPlay en el iPhone...|CarPlay op de iPhone wordt gestart...|A abrir o CarPlay no iPhone...|Uruchamiam CarPlay na iPhonie..."},
+    /* the first pairing over the cable */
+    {CPL_MSG_PAIRING_START, "iPhone wird gekoppelt...|Jumelage de l'iPhone...|Abbinamento iPhone...|Emparejando iPhone...|iPhone wordt gekoppeld...|A emparelhar o iPhone...|Parowanie iPhone'a..."},
+    {CPL_MSG_PAIRING_UNLOCK, "iPhone entsperren|Déverrouillez l'iPhone|Sblocca l'iPhone|Desbloquea el iPhone|Ontgrendel de iPhone|Desbloqueie o iPhone|Odblokuj iPhone'a"},
+    {CPL_MSG_PAIRING_TRUST, "Auf iPhone Vertrauen tippen|Touchez Faire confiance sur l'iPhone|Tocca Autorizza su iPhone|Pulsa Confiar en el iPhone|Tik Vertrouw op de iPhone|Toque em Confiar no iPhone|Stuknij Zaufaj na iPhonie"},
+    {CPL_MSG_RESULT_PAIRING_DENIED, "Kopplung vom Nutzer abgelehnt|Jumelage refusé par l'utilisateur|Abbinamento rifiutato dall'utente|Emparejamiento rechazado por el usuario|Koppelen geweigerd door gebruiker|Emparelhamento recusado pelo utilizador|Użytkownik odrzucił parowanie"},
+    {CPL_MSG_STEP_SLOW, "Dauert lange: trennen, neu anstecken|Trop long : déconnectez et rebranchez|Troppo lento: scollegare e ricollegare|Muy lento: desconecte y reconecte|Duurt lang: loskoppelen, opnieuw aansluiten|Demora: desligue e volte a ligar|Trwa długo: rozłącz i podłącz ponownie"},
     /* the Android screen */
     {CPL_MSG_AND_CONNECT_PHONE, "USB-Debugging einschalten|Activez le débogage USB|Attivare il debug USB|Active la depuración USB|Zet USB-foutopsporing aan|Ative a depuração USB|Włącz debugowanie USB"},
     {CPL_MSG_AND_KEY, "Erste Nutzung wird vorbereitet...|Préparation initiale...|Preparo il primo uso...|Preparando el primer uso...|Eerste gebruik voorbereiden...|A preparar a primeira vez...|Pierwsze przygotowanie..."},
