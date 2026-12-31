@@ -17,6 +17,7 @@
 #include <time.h>
 
 #include "cp_log.h"
+#include "cpl_messages.h"
 #include "net/cp_net.h"
 #include "usb_iphone.h"
 #include "usb_qnx.h"
@@ -37,11 +38,28 @@ struct wired_link {
 /* cicplay.c: non-zero once Disconnect asked the session to stop. Lets
  * Disconnect cut short the USB wait and the wait for "Trust". */
 int cicplay_stopping(void);
+void cicplay_set_status(const char *s);
 
 static int cancelled_cb(void *user)
 {
     (void)user;
     return cicplay_stopping();
+}
+
+static void state_cb(enum iphone_wired_state st, void *user)
+{
+    (void)user;
+    switch (st) {
+    case IPHONE_WIRED_PAIRING:
+        cicplay_set_status(CPL_MSG_PAIRING_START);
+        break;
+    case IPHONE_WIRED_UNLOCK:
+        cicplay_set_status(CPL_MSG_PAIRING_UNLOCK);
+        break;
+    case IPHONE_WIRED_TRUST:
+        cicplay_set_status(CPL_MSG_PAIRING_TRUST);
+        break;
+    }
 }
 
 static int64_t now_ms(void)
@@ -57,6 +75,7 @@ int usb_iphone_open(const char *udid, const char *state_dir, int timeout_ms, str
     struct iphone_wired_config wc;
     int64_t deadline, left;
     const char *mac;
+    int rc, ret = -1;
 
     memset(out, 0, sizeof(*out));
     deadline = now_ms() + timeout_ms;
@@ -75,6 +94,7 @@ int usb_iphone_open(const char *udid, const char *state_dir, int timeout_ms, str
     wc.state_dir = state_dir;
     wc.label = LOCKDOWN_LABEL;
     wc.cancelled = cancelled_cb;
+    wc.on_state = state_cb;
     /* The phone is here: pairing gets its own budget. The first time it makes
      * two RSA-2048 keys on the SH4 and waits for the user to tap "Trust",
      * which does not fit in what is left of timeout_ms. Disconnect still
@@ -82,8 +102,12 @@ int usb_iphone_open(const char *udid, const char *state_dir, int timeout_ms, str
     left = deadline - now_ms();
     if (left < PAIRING_BUDGET_MS)
         left = PAIRING_BUDGET_MS;
-    if (iphone_wired_open(l->usb, &wc, (int)left, &l->phone) != 0)
+    rc = iphone_wired_open(l->usb, &wc, (int)left, &l->phone);
+    if (rc != 0) {
+        if (rc == IPHONE_WIRED_ERR_DENIED)
+            ret = USB_IPHONE_ERR_DENIED;
         goto fail_usb;
+    }
     snprintf(out->udid, sizeof(out->udid), "%s", l->phone.udid);
     if (udid && udid[0] && strcmp(udid, out->udid) != 0)
         LOGW(TAG, "asked for another iPhone, using the first on USB");
@@ -106,7 +130,7 @@ fail_usb:
     l->usb->free(l->usb);
     free(l);
     memset(out, 0, sizeof(*out));
-    return -1;
+    return ret;
 }
 
 void usb_iphone_close(struct usb_iphone *u)

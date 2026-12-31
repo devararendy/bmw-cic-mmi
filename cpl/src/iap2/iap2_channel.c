@@ -59,6 +59,7 @@ struct iap2_channel {
     int frame_count;
     size_t frame_bytes;
     int frame_overflow;
+    int waiters; /* threads blocked in wait_until() */
 
     /* Pump thread only. */
     struct iap2_deframer deframer;
@@ -87,7 +88,9 @@ static int wait_until(struct iap2_channel *ch, int64_t deadline_ms)
         return 0;
     struct timespec ts = {.tv_sec = (time_t)(deadline_ms / 1000),
                           .tv_nsec = (long)(deadline_ms % 1000) * 1000000};
+    ch->waiters++;
     pthread_cond_timedwait(&ch->cond, &ch->lock, &ts);
+    ch->waiters--;
     return 1;
 }
 
@@ -123,7 +126,8 @@ static void terminal_locked(struct iap2_channel *ch, const char *failure)
     ch->command_bytes = 0;
     if (!ch->failure)
         ch->failure = failure;
-    pthread_cond_broadcast(&ch->cond);
+    if (ch->waiters > 0)
+        pthread_cond_broadcast(&ch->cond);
 }
 
 /* Ends the link. The first reason given wins. */
@@ -154,7 +158,9 @@ static int is_closing(struct iap2_channel *ch)
 static void link_trace(void *user, const char *line)
 {
     struct iap2_channel *ch = user;
-    LOGD(ch->tag, "%s", line);
+    int routine = (strncmp(line, "tx DATA ", 8) == 0 || strncmp(line, "rx DATA ", 8) == 0 ||
+                   strncmp(line, "tx ACK ", 7) == 0 || strncmp(line, "rx ACK ", 7) == 0);
+    cp_log(routine ? CP_LOG_TRACE : CP_LOG_DEBUG, ch->tag, "%s", line);
 }
 
 /* High-frequency periodic messages whose per-packet DEBUG/hex dumps would
@@ -167,7 +173,9 @@ static int is_periodic_message(uint16_t id)
 }
 
 /* Messages whose body may be logged: requests, answers and flags. The rest get
- * their length only. A new message is not logged until it is listed here. */
+ * their length only. A new message is not logged until it is listed here.
+ * CarPlayAvailability is left out: besides its flags it carries the iPhone's
+ * USB serial number and Bluetooth address, and iap2_client logs the flags. */
 static int is_loggable_body(uint16_t id)
 {
     switch (id) {
@@ -178,7 +186,6 @@ static int is_loggable_body(uint16_t id)
     case IAP2_MSG_STOP_CALL_STATE_UPDATES:
     case IAP2_MSG_START_COMMUNICATIONS_UPDATES:
     case IAP2_MSG_STOP_COMMUNICATIONS_UPDATES:
-    case IAP2_MSG_CARPLAY_AVAILABILITY:
     case IAP2_MSG_WIRELESS_CARPLAY_UPDATE:
     case IAP2_MSG_START_NOW_PLAYING_UPDATES:
     case IAP2_MSG_STOP_NOW_PLAYING_UPDATES:
@@ -236,7 +243,8 @@ static void on_frame(void *user, uint16_t id, const uint8_t *body, size_t len)
     ch->frame_tail = node;
     ch->frame_count++;
     ch->frame_bytes += cost;
-    pthread_cond_broadcast(&ch->cond);
+    if (ch->waiters > 0)
+        pthread_cond_broadcast(&ch->cond);
     pthread_mutex_unlock(&ch->lock);
 }
 
@@ -251,7 +259,8 @@ static void drain_commands(struct iap2_channel *ch, struct iap2_link_engine *eng
                 ch->command_tail = NULL;
             ch->command_count--;
             ch->command_bytes -= c->len;
-            pthread_cond_broadcast(&ch->cond);
+            if (ch->waiters > 0)
+                pthread_cond_broadcast(&ch->cond);
         }
         pthread_mutex_unlock(&ch->lock);
         if (!c)
@@ -301,7 +310,8 @@ static int drain_events(struct iap2_channel *ch, struct iap2_link_engine *engine
             if (event.value)
                 ch->peer_max_control_payload = peer->max_length - 10;
             ch->ready = event.value && !ch->terminated;
-            pthread_cond_broadcast(&ch->cond);
+            if (ch->waiters > 0)
+                pthread_cond_broadcast(&ch->cond);
             pthread_mutex_unlock(&ch->lock);
             if (first)
                 LOGI(ch->tag,
@@ -488,7 +498,8 @@ int iap2_channel_send(struct iap2_channel *ch, uint16_t message_id, const uint8_
         ch->command_tail = c;
         ch->command_count++;
         ch->command_bytes += n;
-        pthread_cond_broadcast(&ch->cond);
+        if (ch->waiters > 0)
+            pthread_cond_broadcast(&ch->cond);
     }
     pthread_mutex_unlock(&ch->lock);
     pthread_mutex_unlock(&ch->send_lock);

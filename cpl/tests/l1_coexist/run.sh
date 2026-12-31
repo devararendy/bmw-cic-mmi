@@ -19,6 +19,7 @@ int cp_log_threshold = 9, aal1_logs = 1;
 void cp_log(int l, const char *t, const char *f, ...) { (void)l; (void)t; BODY("cpl") }
 void aal1_logf(char l, const char *t, const char *f, ...) { (void)l; (void)t; BODY("aa ") }
 void cpr_bar2(struct cpr_bar *b) { b->cpu = b->pci = 0xd0000000u; b->size = 0x8000000u; b->valid = 1; }
+void cpr_emergency_disable(void) {}
 int cpr_vram_bus(uint64_t p, uint64_t n, uint32_t *bus) { (void)n; *bus = (uint32_t)p; return 0; }
 X
 c cp x "-I../../src/cic -I../../src/common -I../../src/common/include" && c aa x "-I../../../aa/src/plugin/l1 -I../../../aa/src/common -I../../../aa/src/plugin" &&

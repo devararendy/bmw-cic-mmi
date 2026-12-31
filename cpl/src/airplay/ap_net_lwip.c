@@ -15,12 +15,26 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "lwip/api.h"
+#include "lwip/priv/sockets_priv.h"
 #include "lwip/sockets.h"
 
 #include "cp_log.h"
 #include "net/cp_net.h"
 
 #define TAG "ap-net"
+
+/* Set conn->recv_timeout directly on the socket's netconn so blocking lwip_recv /
+ * lwip_recvfrom wait directly on recvmbox without lwip_poll() or a core-lock
+ * setsockopt round trip. Only the calling reader thread touches recv_timeout. */
+static int rcvtimeo_set(int fd, int timeout_ms)
+{
+    struct lwip_sock *sock = lwip_socket_dbg_get_socket(fd);
+    if (!sock || !sock->conn)
+        return -1;
+    netconn_set_recvtimeout(sock->conn, (u32_t)timeout_ms);
+    return 0;
+}
 
 static int bound_port_of(int fd)
 {
@@ -196,43 +210,43 @@ int ap_net_accept(int fd, int timeout_ms, struct ap_addr *peer)
 
 int ap_net_recv(int fd, void *buf, size_t len, int timeout_ms)
 {
-    /* Fast path: drain queued pbufs without lwip_poll() select_cb setup. */
-    ssize_t n = lwip_recv(fd, buf, len, MSG_DONTWAIT);
+    ssize_t n;
+    if (timeout_ms <= 0) {
+        n = lwip_recv(fd, buf, len, MSG_DONTWAIT);
+        if (n > 0)
+            return (int)n;
+        if (n == 0 || !would_block(errno))
+            return AP_NET_CLOSED;
+        return AP_NET_TIMEOUT;
+    }
+    /* Blocking lwip_recv waits directly on recvmbox with conn->recv_timeout,
+     * eliminating lwip_poll() select_cb setup, select_check_waiters(), and double recv. */
+    if (rcvtimeo_set(fd, timeout_ms) != 0)
+        return AP_NET_CLOSED;
+    n = lwip_recv(fd, buf, len, 0);
     if (n > 0)
         return (int)n;
-    if (n == 0 || !would_block(errno))
-        return AP_NET_CLOSED;
-    int rc = wait_readable(fd, timeout_ms);
-    if (rc == 0)
-        return AP_NET_TIMEOUT;
-    if (rc < 0)
-        return AP_NET_CLOSED;
-    n = lwip_recv(fd, buf, len, MSG_DONTWAIT);
     if (n < 0 && would_block(errno))
         return AP_NET_TIMEOUT;
-    return n > 0 ? (int)n : AP_NET_CLOSED;
+    return AP_NET_CLOSED;
 }
 
 int ap_net_recvfrom(int fd, void *buf, size_t len, int timeout_ms, struct ap_addr *from)
 {
     struct sockaddr_storage sa;
     socklen_t slen = sizeof(sa);
-    ssize_t n = lwip_recvfrom(fd, buf, len, MSG_DONTWAIT, (struct sockaddr *)&sa, &slen);
-    if (n < 0) {
-        if (errno == ECONNREFUSED)
-            return AP_NET_TIMEOUT;
-        if (!would_block(errno))
+    struct sockaddr *sap = from ? (struct sockaddr *)&sa : NULL;
+    socklen_t *slenp = from ? &slen : NULL;
+    ssize_t n;
+    if (timeout_ms <= 0) {
+        n = lwip_recvfrom(fd, buf, len, MSG_DONTWAIT, sap, slenp);
+    } else {
+        if (rcvtimeo_set(fd, timeout_ms) != 0)
             return AP_NET_CLOSED;
-        int rc = wait_readable(fd, timeout_ms);
-        if (rc == 0)
-            return AP_NET_TIMEOUT;
-        if (rc < 0)
-            return AP_NET_CLOSED;
-        slen = sizeof(sa);
-        n = lwip_recvfrom(fd, buf, len, MSG_DONTWAIT, (struct sockaddr *)&sa, &slen);
-        if (n < 0)
-            return would_block(errno) || errno == ECONNREFUSED ? AP_NET_TIMEOUT : AP_NET_CLOSED;
+        n = lwip_recvfrom(fd, buf, len, 0, sap, slenp);
     }
+    if (n < 0)
+        return would_block(errno) || errno == ECONNREFUSED ? AP_NET_TIMEOUT : AP_NET_CLOSED;
     if (from) {
         memset(from, 0, sizeof(*from));
         if (slen > sizeof(from->storage))
@@ -290,6 +304,13 @@ void ap_net_tcp_tune(int fd)
 void ap_net_set_rcvbuf(int fd, int bytes)
 {
     lwip_setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
+}
+
+void ap_net_set_bulk_rx(int fd)
+{
+    struct lwip_sock *sock = lwip_socket_dbg_get_socket(fd);
+    if (sock && sock->conn && sys_mbox_valid(&sock->conn->recvmbox))
+        cp_lwip_mbox_set_coalesce(&sock->conn->recvmbox, 8);
 }
 
 void ap_addr_set_port(struct ap_addr *addr, int port)

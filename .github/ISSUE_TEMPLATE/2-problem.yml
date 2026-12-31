@@ -78,6 +78,7 @@ body:
         Android Auto ([bmw-cic-androidauto](https://github.com/josemalm32/bmw-cic-androidauto)):
         `AAINSTALL.TXT` and the `AALOGS/` folder, with Logs ON on the Android Auto page.
         Install menu: `INSTMENU.TXT` and `INSTALL.TXT`.
+        No call or Siri audio: only `CPLINSTALL.TXT`, attached as it is.
     validations:
       required: true
   - type: checkboxes

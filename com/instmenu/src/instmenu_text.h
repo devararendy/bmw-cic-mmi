@@ -25,9 +25,15 @@
  * T_SUPPORT_* */
 #define T_VERSION "v" IM_VERSION
 #define T_SUPPORT_YES "CIC Supported"  /* codingtool reads REMOTE_HMI aktiv */
-#define T_SUPPORT_NO "CIC Unsupported" /* codingtool reads another value, or CarPlay has no profile for the HmiMain build */
+/* a supported build whose coding is not REMOTE_HMI aktiv: the coding, not the build, so the reader does not take it
+ * for an unsupported build (the whole menu is offered) */
+#define T_SUPPORT_NO "Coding: REMOTE_HMI not aktiv" /* codingtool reads another value */
 #define T_SUPPORT_UNKNOWN                                                      \
-  "CIC Unsupported" /* no codingtool, or an answer it does not give */
+  "Coding: REMOTE_HMI not read" /* no codingtool, or an answer it does not give */
+#define T_SUPPORT_BUILD "CIC Unsupported" /* CarPlay has no profile for the HmiMain build (whatever the coding) */
+#define T_SUPPORT_UPDATE "CIC Update Required" /* the HmiMain build cannot load plugins (no libAppFramework.A.so) */
+/* a supported build before B1107 (older USB host driver), coding REMOTE_HMI aktiv: in place of T_SUPPORT_YES */
+#define T_SUPPORT_RECOMMEND "Update Recommended"
 #define T_INSTALL_BOTH "Install both"
 #define T_UPDATE_BOTH "Update both" /* both plugins are on the CIC */
 #define T_INSTALL_CPL "Install CarPlay"
@@ -47,17 +53,27 @@
 /* Config (title T_CONFIG; the switches only when CarPlay is on the CIC or the stick) */
 #define T_AUTOOPEN_ON "Auto-open: ON"
 #define T_AUTOOPEN_OFF "Auto-open: OFF"
-#define T_NOSVS_ON "nosvs.on: ON"
-#define T_NOSVS_OFF "nosvs.on: OFF"
 #define T_DRIVE_LHD "Drive side: LHD" /* what CarPlay tells the phone: left-hand drive */
 #define T_DRIVE_RHD "Drive side: RHD" /* right-hand drive */
+#define T_OFF_DELAY_ROW "Disconnect delay: %d s" /* seconds from the car switched off to CarPlay's disconnect */
+#define T_OFF_DELAY_HINT "Left -, right +. Press to confirm" /* under the title while the delay is being set */
+#define T_APNNAV_ON "ASN nav prompts: ON" /* Asian CIC apnnav RAM patch for 0x58 prompts (apnnav.on) */
+#define T_APNNAV_OFF "ASN nav prompts: OFF"
 #define T_EXTRACT_FS0 "Extract FS0" /* also the title of its screen */
+#define T_CLEAR_PAIRING "Clear paired phones" /* with CarPlay on the CIC; also the title of its question */
+
+/* Clear paired phones' question (Back first), and what it may say before Config comes back */
+#define T_CLEAR "Clear"
+#define T_PAIRING_NONE "No paired phones on the CIC"
+#define T_CLEAR_FAILED "Clear failed"
 
 /* a switch that could not be changed: title the switch's name, then
  * T_TOGGLE_FAILED, then the reason */
 #define T_AUTOOPEN "Auto-open"
-#define T_NOSVS "nosvs.on"
 #define T_DRIVE "Drive side"
+#define T_OFF_DELAY "Disconnect delay"
+#define T_APNNAV "ASN nav prompts"
+#define T_OFF_DELAY_BAD "Not 0 to 30 s in steps of 5"
 #define T_TOGGLE_FAILED "Toggle failed"
 #define T_PATH_TOO_LONG "Path too long"
 #define T_CREATE_ON_CIC "Cannot create %s on CIC" /* %s: the switch's file */
@@ -115,6 +131,12 @@
 #define T_FS0_MB_OF "%llu / %llu MB" /* copied / all */
 #define T_FS0_MB "%llu MB"           /* copied, the size not known */
 #define T_FS0_DONE "%llu MB in CICVER/fs0.img"
+/* no iDrive controller: the reason (T_CTRL_NOT_FOUND, T_HMI_UNKNOWN, or T_SUPPORT_UPDATE on a build that cannot
+ * load plugins) over T_FS0_WAIT, counting down; after the copy
+ * T_FS0_DONE over T_FS0_REMOVE and T_FS0_DONE_NEXT */
+#define T_FS0_WAIT "Extracting FS0 to the stick in %d s" /* %d: seconds left */
+#define T_FS0_REMOVE "The stick can be removed"
+#define T_FS0_DONE_NEXT "Extract HMIMain + DSP image for support"
 #define T_FS0_NO_DIR "No CICVER folder on the stick"
 #define T_FS0_OPEN "Cannot open the flash"
 #define T_FS0_READ "Cannot read the flash"

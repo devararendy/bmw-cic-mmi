@@ -26,11 +26,15 @@ struct usb_iphone {
     void *priv;
 };
 
+/* Error return codes from usb_iphone_open() (0 = ok, -1 = other error). */
+#define USB_IPHONE_ERR_DENIED -2   /* the iPhone's user declined to trust */
+
 /* Waits up to timeout_ms for an iPhone (udid NULL: the first one on USB;
  * otherwise a different one is only warned about), switches it to CarPlay mode if needed, pairs with it through
  * lockdown (the phone asks the user to trust this accessory the first time),
  * starts the carkit service and readies the NCM interface. Pair records are
- * kept under state_dir. Returns 0, or -1 with the reason logged. */
+ * kept under state_dir. Returns 0, USB_IPHONE_ERR_DENIED if the user declined
+ * pairing, or -1 with the reason logged. */
 int usb_iphone_open(const char *udid, const char *state_dir, int timeout_ms,
                     struct usb_iphone *out);
 

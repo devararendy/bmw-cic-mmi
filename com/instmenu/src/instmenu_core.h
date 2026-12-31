@@ -11,15 +11,20 @@
  *     proxy offsets and the members' offsets in the proxy differ between builds: they are read
  *     from the code of onCCSRotaryEncoder and onCCSPushButton (both must agree).
  *     gate-8, gate-4: int, the sender and receiver it takes messages of.
- *     CPxyCentralControlSystem::CccsRotaryEncoder member:
- *       +0x7c int sender, +0x80 int receiver, +0x84 byte handle (0xff: none), +0x86 uint16
- *       position, +0x8c int group (0x1e = the knob)
- *     Until the first turn after HmiMain's start nothing is received (handle 0xff). The position
- *     the knob then counts from is the one HmiMain set it to: the object's pointer 0x14 after the
- *     proxy's leads to it (uint16 start, uint16 number of positions, 0 = no limit).
+ *     CPxyCentralControlSystem::CccsRotaryEncoder member, its values from V on:
+ *       V+0 int sender, V+4 int receiver, V+8 byte handle (0xff: none), V+0xa uint16
+ *       position, V+0x10 int group (0x1e = the knob), V+0x14 int overflow; the push member follows
  *     CPxyCentralControlSystem::CccsPushButton member:
- *       +0x7c, +0x80, +0x84 as above, +0x88 int state (0 up, 1 down, 2 held, 3 as before),
- *       +0x8c int tilt, +0x90 int group (0x1e = the knob's push), +0x94 int button mask
+ *       V+0, V+4, V+8 as above, V+0xc int state (0 up, 1 down, 2 held, 3 as before),
+ *       V+0x10 int tilt, V+0x14 int group (0x1e = the knob's push), V+0x18 int button mask
+ *     V is where a function proxy's own fields end: +0x7c on most builds, +0x1b4 on
+ *     B0909-500-0920E (members at +0x1620 and +0x17ec there, not +0x754 and +0x7e8) and
+ *     B1108-520-0835C (+0x1444, +0x1610). It is the push member's offset less the turn
+ *     member's and the turn values' 0x18 bytes.
+ *     Until the first turn after HmiMain's start nothing is received (handle 0xff). The position
+ *     the knob then counts from is the one HmiMain set it to: a pointer in the object leads to it
+ *     (uint16 start, uint16 number of positions, 0 = no limit), 0x14 after the proxy's pointer
+ *     on the builds with the turn member at +0x754, 8 after it on B0909-500-0920E.
  *   CMainMenuECController, a controller on MOST ("ErgoCommander"; up to three objects).
  *     On cars whose knob is the other kind its values never change.
  *     The gate's offset is read from the first "mov.l @(disp,Rm),Rn" of onErgoCommanderPush
@@ -62,10 +67,16 @@ enum {
 #define IM_EC_CURSOR_MEMBER 0x7c8u
 #define IM_EC_PUSH_VALUE 0x7cu
 #define IM_EC_CURSOR_VALUE 0x7eu
-#define IM_CCS_VALUES 0x7cu /* a CCS member's values start here */
+#define IM_CCS_VALUES 0x7cu       /* a CCS member's values start here ... */
+#define IM_CCS_VALUES_0920E 0x1b4u /* ... or here (B0909-500-0920E) */
+#define IM_CCS_TURN_SIZE 0x18u    /* the turn member's values; the push member follows them */
+#define IM_CCS_MEMBER_MIN 0x700u  /* the members' offsets in the proxy: 0x74c..0x7e8, 0x1620, 0x17ec */
+#define IM_CCS_MEMBER_END 0x2000u
 #define IM_CCS_KNOB 0x1eu   /* the group that is the knob itself */
 #define IM_CCS_RANGE 0x14u  /* from the proxy's pointer to the range's, where the turn member is at ... */
 #define IM_CCS_RANGE_TURN 0x754u /* ... this offset (the builds where that was read) */
+#define IM_CCS_RANGE_0920E 0x8u  /* the same on B0909-500-0920E (read in its onCCSRotaryEncoder), ... */
+#define IM_CCS_RANGE_TURN_0920E 0x1620u /* ... where the turn member is at this offset */
 #define IM_SENTINEL 0x494d0001u /* "IM" + 1: not a power mode, so HmiMain ignores the knob */
 #define IM_MAX_CTRL 8
 
@@ -104,29 +115,74 @@ static im_u32 im_elf_hash(const char *s) {
     return h;
 }
 
-/* base: where the executable's ELF header is mapped. */
-static int im_dynsym_open(const im_io *io, im_u32 base, im_dynsym *d) {
-    unsigned char eh[52], ph[32], dy[8];
-    im_u32 phoff, i, dyn = 0, dynsz = 0, lo = 0xffffffffu, bias;
-    unsigned phnum, phentsize;
-    memset(d, 0, sizeof *d);
+/* base: where the executable's ELF header is mapped. Its program headers: their count and where they are, and the
+ * bias (what to add to an address in a header to get where it is mapped). */
+static int im_elf_phdrs(const im_io *io, im_u32 base, im_u32 *ph0, unsigned *phnum, im_u32 *bias) {
+    unsigned char eh[52], ph[32];
+    im_u32 i, lo = 0xffffffffu;
     if (io->rd(io->ctx, base, eh, sizeof eh) != (int)sizeof eh) return IM_ERR_READ;
     if (memcmp(eh, "\177ELF", 4) || eh[4] != 1 || eh[5] != 1) return IM_ERR_ELF; /* 32-bit LE */
-    phoff = im_le32(eh + 28);
-    phentsize = eh[42] | (eh[43] << 8);
-    phnum = eh[44] | (eh[45] << 8);
-    if (phentsize != 32 || !phnum || phnum > 64) return IM_ERR_ELF;
-    for (i = 0; i < phnum; i++) { /* the lowest PT_LOAD is the header's own: its bias */
-        if (io->rd(io->ctx, base + phoff + 32 * i, ph, 32) != 32) return IM_ERR_READ;
+    *ph0 = base + im_le32(eh + 28);
+    *phnum = eh[44] | (eh[45] << 8);
+    if ((eh[42] | (eh[43] << 8)) != 32 || !*phnum || *phnum > 64) return IM_ERR_ELF;
+    for (i = 0; i < *phnum; i++) { /* the lowest PT_LOAD is the header's own: its bias */
+        if (io->rd(io->ctx, *ph0 + 32 * i, ph, 32) != 32) return IM_ERR_READ;
         if (im_le32(ph) == 1 && (im_le32(ph + 8) & ~0xfffu) < lo) lo = im_le32(ph + 8) & ~0xfffu;
     }
     if (lo == 0xffffffffu) return IM_ERR_ELF;
-    bias = base - lo;
+    *bias = base - lo;
+    return IM_OK;
+}
+
+/* The executable's dynamic section: where it is mapped and its size. */
+static int im_elf_dynamic(const im_io *io, im_u32 base, im_u32 *dyn, im_u32 *dynsz, im_u32 *bias) {
+    unsigned char ph[32];
+    im_u32 ph0, i;
+    unsigned phnum;
+    int rc = im_elf_phdrs(io, base, &ph0, &phnum, bias);
+    if (rc != IM_OK) return rc;
+    *dyn = *dynsz = 0;
     for (i = 0; i < phnum; i++) {
-        if (io->rd(io->ctx, base + phoff + 32 * i, ph, 32) != 32) return IM_ERR_READ;
-        if (im_le32(ph) == 2) { dyn = im_le32(ph + 8) + bias; dynsz = im_le32(ph + 16); }
+        if (io->rd(io->ctx, ph0 + 32 * i, ph, 32) != 32) return IM_ERR_READ;
+        if (im_le32(ph) == 2) { *dyn = im_le32(ph + 8) + *bias; *dynsz = im_le32(ph + 16); }
     }
-    if (!dyn || !dynsz) return IM_ERR_ELF;
+    return *dyn && *dynsz ? IM_OK : IM_ERR_ELF;
+}
+
+/* 1 if the executable at base names lib among the libraries it needs (DT_NEEDED), 0 if not, an IM_ERR_* if its dynamic
+ * section cannot be read. */
+static int im_elf_needs(const im_io *io, im_u32 base, const char *lib) {
+    unsigned char dy[8];
+    char buf[64];
+    im_u32 dyn, dynsz, bias, i, strtab = 0, strsz = 0, need[32];
+    im_u32 len = (im_u32)strlen(lib), nneed = 0;
+    int rc = im_elf_dynamic(io, base, &dyn, &dynsz, &bias);
+    if (rc != IM_OK) return rc;
+    if (len + 1 > sizeof buf) return IM_ERR_ELF;
+    for (i = 0; i + 8 <= dynsz; i += 8) {
+        int tag;
+        if (io->rd(io->ctx, dyn + i, dy, 8) != 8) return IM_ERR_READ;
+        tag = (int)im_le32(dy);
+        if (tag == 0) break;
+        if (tag == 1 && nneed < sizeof need / sizeof need[0]) need[nneed++] = im_le32(dy + 4);
+        else if (tag == 5 && !strtab) strtab = im_le32(dy + 4) + bias;
+        else if (tag == 10 && !strsz) strsz = im_le32(dy + 4);
+    }
+    if (!strtab || !strsz || !nneed) return IM_ERR_ELF;
+    for (i = 0; i < nneed; i++) {
+        if (need[i] + len >= strsz) continue;
+        if (io->rd(io->ctx, strtab + need[i], buf, len + 1) != (int)(len + 1)) return IM_ERR_READ;
+        if (!memcmp(buf, lib, len + 1)) return 1;
+    }
+    return 0;
+}
+
+static int im_dynsym_open(const im_io *io, im_u32 base, im_dynsym *d) {
+    unsigned char dy[8];
+    im_u32 i, dyn, dynsz, bias;
+    int rc;
+    memset(d, 0, sizeof *d);
+    if ((rc = im_elf_dynamic(io, base, &dyn, &dynsz, &bias)) != IM_OK) return rc;
     for (i = 0; i + 8 <= dynsz; i += 8) {
         int tag;
         im_u32 val;
@@ -186,9 +242,11 @@ static int im_first_movl_disp(const im_io *io, im_u32 fn, im_u32 *disp) {
 }
 
 /* Where a CCS handler finds the proxy pointer and its member, and the gate: the first
- *   mov.l @(proxy,Rm),r4 ; mov.w @(member,PC),Rn     (member 0x700..0x8ff)
- * and the first
- *   add #0x7c,r1 ; mov.l @(gate-0x7c,r1),r1 ; add #-3,r1. */
+ *   mov.l @(proxy,Rm),r4 ; mov.w @(member,PC),Rn     (member IM_CCS_MEMBER_MIN..IM_CCS_MEMBER_END)
+ * and the first gate read before "add #-3": within mov.l's reach of the object (gate < 0xbc)
+ *   add #0x7c,r1 ; mov.l @(gate-0x7c,r1),r1 ; add #-3,r1
+ * or beyond it (B0909-500-0920E, gate 0x174)
+ *   mov.w @(gate,PC),r0 ; mov.l @(r0,Rm),r1 ; add #-3,r1. */
 static int im_ccs_handler(const im_io *io, im_u32 fn, im_u32 *proxy, im_u32 *member, im_u32 *gate) {
     unsigned char code[0x800];
     unsigned k;
@@ -199,13 +257,18 @@ static int im_ccs_handler(const im_io *io, im_u32 fn, im_u32 *proxy, im_u32 *mem
         unsigned w = IM_W(k), before = IM_W(k - 2), v;
         if ((w >> 12) != 9 || (before & 0xff00) != 0x5400) continue;
         v = IM_W(k + 4 + (w & 0xff) * 2);
-        if (v < 0x700 || v >= 0x900) continue;
+        if (v < IM_CCS_MEMBER_MIN || v >= IM_CCS_MEMBER_END) continue;
         *member = v;
         *proxy = (before & 0xf) * 4;
     }
-    for (k = 0; k + 6 <= sizeof code && !*gate; k += 2)
+    for (k = 0; k + 6 <= sizeof code && !*gate; k += 2) {
+        unsigned w = IM_W(k), lit = k + 4 + (w & 0xff) * 2;
         if (IM_W(k) == 0x717c && (IM_W(k + 2) & 0xfff0) == 0x5110 && IM_W(k + 4) == 0x71fd)
             *gate = 0x7c + (IM_W(k + 2) & 0xf) * 4;
+        else if ((w & 0xff00) == 0x9000 && (IM_W(k + 2) & 0xff0f) == 0x010e && IM_W(k + 4) == 0x71fd &&
+                 lit + 2 <= sizeof code && IM_W(lit) >= 0xbc && IM_W(lit) < 0x1000 && !(IM_W(lit) & 3))
+            *gate = IM_W(lit);
+    }
 #undef IM_W
     return *proxy && *member && *gate ? IM_OK : IM_ERR_GATE;
 }
@@ -218,6 +281,8 @@ typedef struct {
     im_u32 vt_ctrl, vt_turn, vt_push; /* vtable pointers as objects hold them (symbol + 8) */
     im_u32 gate, proxy;               /* offsets in the controller object */
     im_u32 m_turn, m_push;            /* the members' offsets in the proxy */
+    im_u32 vals;                      /* CCS: where a member's values start in it */
+    im_u32 range;                     /* CCS: the knob's range pointer's offset in the object (0: not known) */
 } im_kind;
 
 typedef struct { im_kind k[IM_KINDS]; } im_layout;
@@ -268,8 +333,13 @@ static int im_layout_read(const im_io *io, im_u32 base, im_layout *l, const char
     if ((rc = im_dynsym_find(io, &d, IM_SYM_CCS_ON_PUSH, &a)) != IM_OK) return rc;
     if ((rc = im_ccs_handler(io, a, &p2, &k->m_push, &g2)) != IM_OK) return rc;
     *which = "CCS gate";
-    if (g1 != g2 || p2 != k->proxy || k->m_turn == k->m_push) return IM_ERR_GATE;
+    if (g1 != g2 || p2 != k->proxy || k->m_push <= k->m_turn) return IM_ERR_GATE;
     k->gate = g1;
+    *which = "CCS members";
+    k->vals = k->m_push - k->m_turn - IM_CCS_TURN_SIZE; /* a value not seen in any build: refused, not guessed */
+    if (k->vals == IM_CCS_VALUES) k->range = k->m_turn == IM_CCS_RANGE_TURN ? k->proxy + IM_CCS_RANGE : 0;
+    else if (k->vals == IM_CCS_VALUES_0920E) k->range = k->m_turn == IM_CCS_RANGE_TURN_0920E ? k->proxy + IM_CCS_RANGE_0920E : 0;
+    else return IM_ERR_GATE;
 
     k = &l->k[IM_KIND_EC];
     if ((rc = im_vtables(io, &d, IM_SYM_CTRL, IM_SYM_CURSOR, IM_SYM_PUSH, k, which)) != IM_OK) return rc;
@@ -325,28 +395,47 @@ static int im_check_ctrl(const im_io *io, const im_layout *l, int kind, im_u32 o
     return 1;
 }
 
+/* The words of len bytes read from addr into buf. */
+static void im_scan_words(const im_io *io, const im_layout *l, im_u32 addr, const unsigned char *buf, im_u32 len,
+                          im_ctrl *found, int *n, int *more) {
+    im_u32 k;
+    for (k = 0; k + 4 <= len; k += 4) {
+        im_ctrl c;
+        im_u32 w = im_le32(buf + k);
+        int kind = w == l->k[IM_KIND_CCS].vt_ctrl ? IM_KIND_CCS : w == l->k[IM_KIND_EC].vt_ctrl ? IM_KIND_EC : -1;
+        if (kind < 0 || !im_check_ctrl(io, l, kind, addr + k, &c)) continue;
+        if (*n < IM_MAX_CTRL) found[(*n)++] = c;
+        else (*more)++;
+    }
+}
+
+#define IM_PAGE 0x1000u
+
 /* Searches the words of one memory range for the controllers' vtable pointers, through buf
  * (chunk bytes, a multiple of 4). Adds what it finds to found[*n] (at most IM_MAX_CTRL;
- * *more counts any beyond). Returns IM_ERR_READ when a chunk cannot be read: the range is
- * then left there (the caller logs it), never taken as searched. */
+ * *more counts any beyond). A chunk that cannot be read whole is read a page at a time: the
+ * pages that cannot be read are added to *unread and the rest searched. Returns IM_ERR_READ
+ * when some of the range could not be read (the caller logs it), else IM_OK. */
 static int im_scan_range(const im_io *io, const im_layout *l, im_u32 addr, im_u32 size, unsigned char *buf,
-                         im_u32 chunk, im_ctrl *found, int *n, int *more, im_u32 *bytes) {
-    im_u32 off = 0;
+                         im_u32 chunk, im_ctrl *found, int *n, int *more, im_u32 *bytes, im_u32 *unread) {
+    im_u32 off = 0, missed = 0;
     while (off < size) {
-        im_u32 len = size - off < chunk ? size - off : chunk, k;
-        if (io->rd(io->ctx, addr + off, buf, len) != (int)len) return IM_ERR_READ;
-        *bytes += len;
-        for (k = 0; k + 4 <= len; k += 4) {
-            im_ctrl c;
-            im_u32 w = im_le32(buf + k);
-            int kind = w == l->k[IM_KIND_CCS].vt_ctrl ? IM_KIND_CCS : w == l->k[IM_KIND_EC].vt_ctrl ? IM_KIND_EC : -1;
-            if (kind < 0 || !im_check_ctrl(io, l, kind, addr + off + k, &c)) continue;
-            if (*n < IM_MAX_CTRL) found[(*n)++] = c;
-            else (*more)++;
-        }
+        im_u32 len = size - off < chunk ? size - off : chunk, at = addr + off, p, plen;
+        if (io->rd(io->ctx, at, buf, len) == (int)len) {
+            *bytes += len;
+            im_scan_words(io, l, at, buf, len, found, n, more);
+        } else
+            for (p = 0; p < len; p += plen) {
+                plen = IM_PAGE - ((at + p) & (IM_PAGE - 1));
+                if (plen > len - p) plen = len - p;
+                if (io->rd(io->ctx, at + p, buf, plen) != (int)plen) { missed += plen; continue; }
+                *bytes += plen;
+                im_scan_words(io, l, at + p, buf, plen, found, n, more);
+            }
         off += len;
     }
-    return IM_OK;
+    *unread += missed;
+    return missed ? IM_ERR_READ : IM_OK;
 }
 
 /* ---- reading and muting the knob ---- */
@@ -355,8 +444,8 @@ static int im_scan_range(const im_io *io, const im_layout *l, im_u32 addr, im_u3
 static int im_ccs_range(const im_io *io, const im_layout *l, const im_ctrl *c, unsigned *start, unsigned *positions) {
     const im_kind *k = &l->k[c->kind];
     im_u32 p, v;
-    if (c->kind != IM_KIND_CCS || k->m_turn != IM_CCS_RANGE_TURN) return IM_ERR_NOT_FOUND;
-    if (im_rd32(io, c->obj + k->proxy + IM_CCS_RANGE, &p) || !p || (p & 3) || im_rd32(io, p, &v)) return IM_ERR_READ;
+    if (c->kind != IM_KIND_CCS || !k->range) return IM_ERR_NOT_FOUND;
+    if (im_rd32(io, c->obj + k->range, &p) || !p || (p & 3) || im_rd32(io, p, &v)) return IM_ERR_READ;
     *start = v & 0xffff;
     *positions = v >> 16;
     return IM_OK;
@@ -378,7 +467,7 @@ static int im_read_knob(const im_io *io, const im_layout *l, im_ctrl *c) {
         return IM_OK;
     }
     /* each member in one read */
-    if (io->rd(io->ctx, c->proxy + k->m_turn + IM_CCS_VALUES, b, 4 * IM_RAW_TURN) != 4 * IM_RAW_TURN) return IM_ERR_READ;
+    if (io->rd(io->ctx, c->proxy + k->m_turn + k->vals, b, 4 * IM_RAW_TURN) != 4 * IM_RAW_TURN) return IM_ERR_READ;
     for (i = 0; i < IM_RAW_TURN; i++) t[i] = im_le32(b + 4 * i);
     if (t[0] == c->from && t[1] == c->to && (t[2] & 0xff) != 0xff && t[4] == IM_CCS_KNOB) {
         c->pos = (short)(t[2] >> 16);
@@ -387,7 +476,7 @@ static int im_read_knob(const im_io *io, const im_layout *l, im_ctrl *c) {
         unsigned start, positions;
         if (im_ccs_range(io, l, c, &start, &positions) == IM_OK) c->pos = (short)start;
     }
-    if (io->rd(io->ctx, c->proxy + k->m_push + IM_CCS_VALUES, b, 4 * IM_RAW_PUSH) != 4 * IM_RAW_PUSH) return IM_ERR_READ;
+    if (io->rd(io->ctx, c->proxy + k->m_push + k->vals, b, 4 * IM_RAW_PUSH) != 4 * IM_RAW_PUSH) return IM_ERR_READ;
     for (i = 0; i < IM_RAW_PUSH; i++) p[i] = im_le32(b + 4 * i);
     if (p[0] == c->from && p[1] == c->to && (p[2] & 0xff) != 0xff && p[3] != 3)
         c->push = p[5] == IM_CCS_KNOB && p[6] == 1 && (p[3] == 1 || p[3] == 2);

@@ -24,8 +24,6 @@ void aec_ref_put(uint64_t slot, const int16_t *s, int n, uint64_t now_slot);
  * later round of the ring). Returns how many of them lie in 64-sample blocks something was put in (0: silence all
  * along), for the log. Thread-safe. */
 int aec_ref_get(uint64_t slot, int16_t *out, int n);
-/* Forgets everything put (session end). */
-void aec_ref_reset(void);
 
 #define AEC_REF_SLOTS 32768                /* 2.05 s ring */
 #define AEC_REF_AHEAD (AEC_REF_SLOTS / 2)  /* at most this far ahead of now (FABSDS holds <= 384 ms) */

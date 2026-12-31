@@ -222,10 +222,11 @@ static struct ap_pl *audio_format(int type, const char *audio_type, uint64_t out
  * is offered at 16 kHz where a microphone may come with it, the rate of the CIC's
  * microphone and voice output, and at 48 kHz for alerts and prompts. Apple's own
  * sample (AppleCarPlay_AppStub.c) also offers 24 kHz there, which the phone then
- * takes for Siri; offered 16 kHz alone, it takes 16 kHz. The voice streams keep
- * DiPlay's PCM choice (mono 8/16/24/32 kHz plus mono at the entertainment
- * rate) rather than only 16 kHz, so the offer stays a subset of one already
- * seen to work; voice_qnx.c resamples any of them to the CIC's 16 kHz.
+ * takes for Siri; offered 16 kHz alone, it takes 16 kHz. Calls (telephony) are
+ * offered LPCM 16 kHz mono only, the rate of the car's microphone and of the
+ * CIC's voice output. The other voice rows keep DiPlay's PCM choice (mono
+ * 8/16/24/32 kHz plus mono at the entertainment rate); voice_qnx.c resamples
+ * any of them to the CIC's 16 kHz.
  * Each SETUP picks one bit, used for the stream and its microphone alike.
  * Stream 101 (navigation prompts) is offered LPCM from 16 kHz up only: offered
  * 8..48 kHz, a wired phone took 8 kHz stereo for every prompt, and speech cut
@@ -245,6 +246,8 @@ static struct ap_pl *audio_formats(int entertainment_rate, bool microphone, bool
     uint64_t opus_voice = voice_opus ? 0x10000000 : 0;  /* 16 kHz mono */
     uint64_t opus_alert = voice_opus ? 0x40000000 : 0;  /* 48 kHz mono */
     uint64_t in_voice = microphone ? mic_pcm | opus_voice : 0;
+    uint64_t call_pcm = 0x10;                      /* 16 kHz mono only */
+    uint64_t in_call = microphone ? call_pcm | opus_voice : 0;
 
     struct ap_pl *list = ap_pl_array();
     ap_pl_append(list, audio_format(100, "compatibility", pcm_all, in_compat));
@@ -254,7 +257,7 @@ static struct ap_pl *audio_formats(int entertainment_rate, bool microphone, bool
     /* Media stays LPCM here: offering only AAC-LC for type 100 media causes iOS
      * to stop offering the head unit as an audio output at all. */
     ap_pl_append(list, audio_format(100, "media", pcm_all, 0));
-    ap_pl_append(list, audio_format(100, "telephony", mic_pcm | opus_voice, in_voice));
+    ap_pl_append(list, audio_format(100, "telephony", call_pcm | opus_voice, in_call));
     ap_pl_append(list, audio_format(100, "speechRecognition", mic_pcm | opus_voice, in_voice));
     ap_pl_append(list, audio_format(101, "default", pcm_prompt | opus_alert, 0));
     /* MainHigh (102) media: LPCM stereo at the entertainment rate, plus AAC-LC
@@ -333,6 +336,7 @@ struct display_desc {
     const char *initial_url; /* what the phone draws there, or NULL */
     const struct airplay_view_area *areas; /* NULL/0: one, the whole display */
     int area_count, initial_area;
+    bool automatic_look;
 };
 
 static struct ap_pl *display(const struct display_desc *dd)
@@ -357,6 +361,12 @@ static struct ap_pl *display(const struct display_desc *dd)
     ap_pl_set(d, "heightPhysical", ap_pl_uint((uint64_t)clamp(height_mm, 1, 2000)));
     ap_pl_set(d, "features", ap_pl_uint(dd->features));
     ap_pl_set(d, "primaryInputDevice", ap_pl_uint(dd->primary_input));
+    if (dd->automatic_look) {   /* 0 = automatic; without these iOS ignores setNightMode (ChairPlay's finding) */
+        static const char *const keys[4] = {"uiAppearanceMode", "uiAppearanceSetting", "mapAppearanceMode",
+                                            "mapAppearanceSetting"};
+        for (int i = 0; i < 4; i++)
+            ap_pl_set(d, keys[i], ap_pl_uint(0));
+    }
     /* Each view area has an equal safe area, in display coordinates like the
      * area itself (AirPlayInfoPlist.areaDict with no safe-area insets). */
     const struct airplay_view_area whole = {0, 0, w, h};
@@ -394,6 +404,7 @@ static struct ap_pl *main_display(const struct airplay_config *cfg)
         .areas = cfg->view_areas,
         .area_count = cfg->view_area_count,
         .initial_area = cfg->initial_view_area,
+        .automatic_look = cfg->automatic_look,
     };
     return display(&dd);
 }

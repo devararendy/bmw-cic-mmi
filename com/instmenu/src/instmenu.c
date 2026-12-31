@@ -3,7 +3,8 @@
  *
  *   instmenu [cpl] [aa] [has-cpl] [has-aa]
  *                         the menu: "CIC MMI", under it the stick's version and whether the CIC
- *                         supports the plugins (codingtool reads REMOTE_HMI aktiv; read only),
+ *                         supports the plugins (codingtool reads REMOTE_HMI aktiv; read only; else
+ *                         "Coding: REMOTE_HMI not aktiv" or "... not read", the whole menu still offered),
  *                         and the running HmiMain is a build CarPlay has a profile for (instmenu_build.h;
  *                         else the menu is only Extract FS0 and Close, under "CIC Unsupported"),
  *                         then Install both (when the stick carries both plugins; Update both
@@ -11,8 +12,10 @@
  *                         aa: what the stick carries; Update ... for one that is installed),
  *                         Uninstall CarPlay, Uninstall Android Auto (has-cpl, has-aa: what is
  *                         installed on the CIC; each asks once more), Config, Close. Config:
- *                         Auto-open, nosvs.on and Drive side (LHD/RHD) toggles (CarPlay installed or on the
+ *                         Auto-open and Drive side (LHD/RHD) toggles (CarPlay installed or on the
  *                         stick: before the first install only the stick's CPLSET/ is set),
+ *                         Clear paired phones (CarPlay installed; asks once more, removes CarPlay's pairings
+ *                         and restarts the CIC at once: instmenu_cic.h im_pairing_clear),
  *                         Extract FS0 (raw copy of the CIC's flash to CICVER/, no restart), Back.
  *                         Close after a toggle that changed the CIC asks Restart now (/tmp/inst_reboot: the launcher
  *                         restarts the CIC) or Later. Every text on the screen but the bottom left line:
@@ -22,6 +25,9 @@
  *                         "none <code>" when there is no menu), then the progress of /tmp/inst_progress is shown until
  *                         it says it is done. Bottom right of the menus: the launcher's copy of the
  *                         plugins' logs to the stick (/tmp/inst_logs).
+ *                         When the iDrive controller cannot be found (or HmiMain's layout of it cannot be read),
+ *                         there is no menu: a 10 s countdown, then Extract FS0's copy and a done screen, and
+ *                         "none <code>".
  *   instmenu restore      gives HmiMain the knob back from /tmp/instmenu.state (the launcher
  *                         runs it after the menu, in case the menu could not).
  *
@@ -40,7 +46,7 @@
  * press is not lost while the menu is held up) and the stick (stick_main: the log and the look
  * whether the stick is there, which can take seconds while the plugins' logs are copied to it).
  *
- * Log: /fs/usb0/INSTMENU.TXT (appended: a cancelled menu and the install's own run both stay). */
+ * Log: INSTMENU.TXT on the stick (appended: a cancelled menu and the install's own run both stay). */
 #include "instmenu_core.h"
 #include "instmenu_build.h"
 #include "instmenu_cic.h"
@@ -98,17 +104,12 @@ extern int lmgrGetVfb(int cid, int out[3]);
 extern int lmgrUpdateVfb(int cid);
 extern int lmgrShowDisplayables(int *cids, int n, int display);
 
-#define USB "/fs/usb0"
-#define PAYDIR USB "/INSTMENU"
-#define LOGF USB "/INSTMENU.TXT"
 #define CHOICE "/tmp/inst_choice"
 #define PROGRESS "/tmp/inst_progress"
 #define STATEF "/tmp/instmenu.state"
 #define LOGSTATUS "/tmp/inst_logs"
 #define REBOOTF "/tmp/inst_reboot"
-#define CICVER USB "/CICVER"
 #define CPL_DIR "/mnt/hbdebug/cpl"
-#define STICK_CPLSET USB "/CPLSET"
 #define FS0_DEV "/dev/fs0"
 #ifndef IM_VERSION /* the stick's version, given by the build */
 #error "IM_VERSION not defined: build with -DIM_VERSION='\"YYYY.M.D\"'"
@@ -117,6 +118,7 @@ extern int lmgrShowDisplayables(int *cids, int n, int display);
 #define HMI_CID 256
 #define MENU_IDLE_S 120   /* no turn or press for this long: Close */
 #define HOLD_S 8          /* the last screen (done, failed) stays this long */
+#define FS0_WAIT_S 10     /* no iDrive controller: the flash is copied to the stick after this countdown */
 #define LOGS_WAIT_S 120   /* after Close, the log copy is waited for this long at most */
 #define MAX_S (30 * 60)   /* the install may copy the flash to the stick: minutes */
 #define POLL_US 20000
@@ -130,6 +132,7 @@ extern int lmgrShowDisplayables(int *cids, int n, int display);
 #define C_BG 0x101418
 #define C_FG 0xffffff
 #define C_DIM 0x8a96a3
+#define C_NAMES 0x313a44
 #define C_BAR 0x2f8f4e
 #define C_BARBG 0x2a3038
 #define C_ERR 0xd23c3c
@@ -188,7 +191,24 @@ static unsigned long now_ms(void) {
 
 /* ---- the stick: its own thread ---- */
 
-static int stick_look(void) { return access(PAYDIR, F_OK) == 0; }
+/* The stick: INST_STICK, the folder the CIC's script launcher ran copie_scr.sh from (the launcher passes it on). No
+ * fixed path and no search: with two sticks in, either could be taken. -1 when it is not an absolute path that fits. */
+static char g_usb[96], g_paydir[128], g_logf[128], g_cicver[128], g_cplset[128];
+static char g_fs0_part[160], g_fs0_img[160];
+static int stick_paths(void) {
+    const char *u = getenv("INST_STICK");
+    if (!u || *u != '/' || strlen(u) >= sizeof g_usb) return -1;
+    strcpy(g_usb, u);
+    snprintf(g_paydir, sizeof g_paydir, "%s/INSTMENU", g_usb);
+    snprintf(g_logf, sizeof g_logf, "%s/INSTMENU.TXT", g_usb);
+    snprintf(g_cicver, sizeof g_cicver, "%s/CICVER", g_usb);
+    snprintf(g_cplset, sizeof g_cplset, "%s/CPLSET", g_usb);
+    snprintf(g_fs0_part, sizeof g_fs0_part, "%s/fs0.img.part", g_cicver);
+    snprintf(g_fs0_img, sizeof g_fs0_img, "%s/fs0.img", g_cicver);
+    return 0;
+}
+
+static int stick_look(void) { return access(g_paydir, F_OK) == 0; }
 
 /* A flag two threads use. */
 static int flag_get(pthread_mutex_t *mx, const int *f) {
@@ -287,7 +307,7 @@ static unsigned char g_buf[CHUNK];
 /* Every writable, cached mapping of HmiMain, lowest address first. */
 static int find_controllers(const im_io *io, int fd, const im_layout *l, im_ctrl *found, int *n) {
     int nm = 0, i, j, more = 0, failed = 0;
-    im_u32 bytes = 0;
+    im_u32 bytes = 0, unread = 0;
     *n = 0;
     if (devctl(fd, DCMD_PROC_MAPINFO, g_maps, sizeof g_maps, &nm) != EOK) {
         say("MAPINFO failed: errno %d", errno);
@@ -302,12 +322,14 @@ static int find_controllers(const im_io *io, int fd, const im_layout *l, im_ctrl
         im_u32 a = (im_u32)g_maps[i].vaddr, s = (im_u32)g_maps[i].size, f = g_maps[i].flags;
         if (!(f & PROT_WRITE) || (f & (PROT_NOCACHE | MAP_PHYS)) || g_maps[i].vaddr >= 0x7fff0000ULL || !s) continue;
         if (s > 0x7fff0000u - a) s = 0x7fff0000u - a;
-        if (im_scan_range(io, l, a, s, g_buf, CHUNK, found, n, &more, &bytes) != IM_OK) {
-            say("mapping 0x%08x size 0x%x flags 0x%x: read failed (errno %d), not searched", a, s, f, errno);
+        im_u32 was = unread;
+        if (im_scan_range(io, l, a, s, g_buf, CHUNK, found, n, &more, &bytes, &unread) != IM_OK) {
+            say("mapping 0x%08x size 0x%x flags 0x%x: 0x%x bytes not readable (errno %d), the rest searched", a, s, f,
+                unread - was, errno);
             failed++;
         }
     }
-    say("searched %u bytes in %d mappings, %d not readable", bytes, nm, failed);
+    say("searched %u bytes in %d mappings; %u bytes in %d of them not readable", bytes, nm, unread, failed);
     if (more) say("ERROR %d more controllers than room for %d", more, IM_MAX_CTRL);
     return *n ? IM_OK : IM_ERR_NOT_FOUND;
 }
@@ -442,22 +464,65 @@ static void text(int x, int y, const char *s, int sc, gf_color_t c) {
 }
 
 /* See NOTICE */
-#define FOOT_LEN 24
-#define FOOT_SUM 0x16c8a018u
-static const unsigned char kFoot[] = {0xc7, 0xd5, 0x93, 0xd0, 0xac, 0xa9, 0xa3, 0xbb, 0xfd, 0xcf, 0xcb, 0x81,
-                                      0x9a, 0x72, 0x7e, 0x7e, 0x61, 0x43, 0x57, 0x45, 0x5a, 0x5d, 0x51, 0x35};
-typedef char foot_len_check[sizeof kFoot == FOOT_LEN ? 1 : -1];
+#define BG_LEN 251
+#define BG_SUM 0x724b2801u
+static const unsigned char kBg[] = {
+    0xcf, 0xc1, 0xd2, 0xd6, 0xac, 0xc2, 0xff, 0xba, 0xbb, 0x91, 0xe1, 0x93,
+    0x97, 0x74, 0x68, 0x60, 0x7c, 0x73, 0x55, 0x4b, 0x4b, 0x49, 0x4a, 0x23,
+    0x37, 0x36, 0x37, 0x03, 0x07, 0x13, 0x18, 0x74, 0xe4, 0xff, 0xa7, 0x90,
+    0xc2, 0xc9, 0xdd, 0xc5, 0x90, 0xa0, 0xa4, 0xbc, 0xbc, 0xea, 0xa4, 0x86,
+    0x94, 0x98, 0x50, 0x38, 0x25, 0x12, 0x7b, 0x43, 0x5f, 0x40, 0x5e, 0x21,
+    0x21, 0x3e, 0x3e, 0x35, 0x03, 0x1e, 0x16, 0x1b, 0x8b, 0xcc, 0xe0, 0xe2,
+    0xcf, 0xcc, 0xea, 0xff, 0xb3, 0x84, 0xb2, 0xba, 0xb6, 0xb4, 0xa6, 0xd3,
+    0xc0, 0xf2, 0x99, 0x74, 0x7b, 0x7a, 0x61, 0x58, 0x23, 0x76, 0x42, 0x52,
+    0x29, 0x0e, 0x32, 0x29, 0x09, 0x0d, 0x1c, 0x7c, 0x1a, 0xeb, 0xf1, 0xff,
+    0xf8, 0xce, 0xde, 0xc1, 0xdb, 0xd5, 0xc9, 0x82, 0xb0, 0xab, 0xb7, 0x8b,
+    0x84, 0xcd, 0xc9, 0x08, 0x60, 0x53, 0x64, 0x6a, 0x5c, 0x40, 0x56, 0x6c,
+    0x20, 0x24, 0x2a, 0x5c, 0x17, 0x05, 0x06, 0x17, 0x0a, 0xe7, 0xe6, 0xe3,
+    0xf0, 0xef, 0x90, 0x98, 0x82, 0xb2, 0xf4, 0xf4, 0xb5, 0xb5, 0xb5, 0xe8,
+    0x82, 0x80, 0x8e, 0x8d, 0x7f, 0x67, 0x7c, 0x6d, 0x52, 0x43, 0x46, 0x3c,
+    0x50, 0x69, 0x31, 0x37, 0x3b, 0x6a, 0x17, 0x0f, 0x01, 0x0e, 0xf6, 0xf9,
+    0xa3, 0xa0, 0x95, 0xd5, 0xce, 0xc6, 0xc2, 0xb2, 0xbd, 0x8f, 0xa3, 0xb1,
+    0x8e, 0x89, 0x9d, 0x89, 0x0b, 0x5b, 0x64, 0x7a, 0x68, 0x4f, 0x58, 0x38,
+    0x6a, 0x2d, 0x26, 0x3c, 0x21, 0x71, 0x39, 0x0f, 0x01, 0x08, 0x1a, 0xea,
+    0xe4, 0xfa, 0x91, 0xd1, 0xd3, 0xc9, 0xda, 0xd1, 0xab, 0xfc, 0xe1, 0xea,
+    0xeb, 0x9d, 0x8d, 0x9f, 0x8e, 0x0e, 0x5c, 0x7d, 0x63, 0x5a, 0x4e, 0x48,
+    0x4c, 0x36, 0x39, 0x7e, 0x34, 0x60, 0x66, 0x4b, 0x0e, 0x1d, 0x18,
+};
+typedef char bg_len_check[sizeof kBg == BG_LEN ? 1 : -1];
 
-/* That line into out; 0, or -1 when it does not decode. */
-static int foot(char out[FOOT_LEN + 1]) {
+/* Those names, a line each, into out; 0, or -1 when they do not decode. */
+static int bg(char out[BG_LEN + 1]) {
     im_u32 h = 0x811c9dc5u;
     int i;
-    for (i = 0; i < FOOT_LEN; i++) {
-        out[i] = (char)(kFoot[i] ^ (unsigned char)(0xa5 + 7 * i));
+    for (i = 0; i < BG_LEN; i++) {
+        out[i] = (char)(kBg[i] ^ (unsigned char)(0xa5 + 7 * i));
         h = (h ^ (unsigned char)out[i]) * 0x01000193u;
     }
-    out[FOOT_LEN] = 0;
-    return h == FOOT_SUM ? 0 : -1;
+    out[BG_LEN] = 0;
+    return h == BG_SUM ? 0 : -1;
+}
+
+/* Behind everything: the names in two columns, the first half down the left edge, the rest down the right,
+ * spread over the height above the bottom line. */
+static void bg_paint(void) {
+    char all[BG_LEN + 1], *p, *line[BG_LEN];
+    int n = 0, i, per, pitch, top = 16, avail = g_h - 40 - top;
+    if (bg(all) != 0) return;
+    for (p = all; *p; n++) {
+        line[n] = p;
+        p += strcspn(p, "\n");
+        if (*p) *p++ = 0;
+    }
+    per = (n + 1) / 2;
+    if (!per) return;
+    pitch = avail / per;
+    if (pitch > 48) pitch = 48;
+    for (i = 0; i < n; i++) {
+        int y = top + (i % per) * pitch + (pitch - 16) / 2;
+        int x = i < per ? 16 : g_w - 16 - text_w(line[i], 2);
+        text(x, y, line[i], 2, C_NAMES);
+    }
 }
 
 /* Centred, at the largest of sc..1 that fits the width (never cut). */
@@ -471,7 +536,7 @@ enum { LOGS_NONE, LOGS_COPYING, LOGS_DONE, LOGS_ERR };
 typedef struct {
     int kind, err, pct, sel, n; /* pct < 0: a progress whose end is not known (a moving block) */
     const char *items[IM_MAX_ITEMS];
-    char title[48], sub[48], line1[64], line2[64];
+    char title[48], sub[48], line1[64], line2[64], line3[64]; /* line3: under line2, on a message only */
     int logs, logs_n, spin; /* the launcher's log copy, bottom right; spin: the animation's step */
 } screen;
 
@@ -498,15 +563,10 @@ static void logs_indicator(const screen *s) {
 
 static void paint(const screen *s) {
     int i;
-    char ft[FOOT_LEN + 1];
     rect(0, 0, g_w, g_h, C_BG);
+    bg_paint();
     ctext(g_h / 8, s->title, 5, C_FG);
-    if (foot(ft) == 0) {
-        text(16, g_h - 26, ft, 2, C_DIM);
-        /* who changed this version, after the authors' own line; room is kept for the log copy, bottom right */
-        i = 16 + text_w(ft, 2) + 24;
-        if (i + text_w(T_MOD_BY, 2) < g_w - 340) text(i, g_h - 26, T_MOD_BY, 2, C_DIM);
-    }
+    text(16, g_h - 26, T_MOD_BY, 2, C_DIM); /* this fork; the log copy is bottom right */
     logs_indicator(s);
     if (s->kind == SCR_MENU) {
         int rh = 40, top = g_h / 8 + 50, bw = g_w / 2, bx, below = s->line1[0] || s->line2[0] ? 48 : 0;
@@ -542,6 +602,7 @@ static void paint(const screen *s) {
     }
     ctext(g_h / 8 + 62, s->line1, 3, s->err ? C_ERR : C_DIM);
     ctext(g_h / 2 + 20, s->line2, 2, C_FG);
+    if (s->line3[0]) ctext(g_h / 2 + 44, s->line3, 2, C_FG);
 }
 
 static void show(const screen *s) {
@@ -826,7 +887,7 @@ static int copy_file(const char *src, const char *dst) {
 
 static int fs0_fail(screen *s, const char *code, const char *why) {
     say("ERROR %s: errno %d", code, errno);
-    unlink(CICVER "/fs0.img.part");
+    unlink(g_fs0_part);
     s->err = 1;
     strcpy(s->sub, T_EXTRACT_FAILED);
     snprintf(s->line1, sizeof s->line1, "%s (%s)", why, code);
@@ -835,12 +896,14 @@ static int fs0_fail(screen *s, const char *code, const char *why) {
     return -1;
 }
 
-static int extract_fs0(knob_t *k, unsigned long *check0) {
+/* The copy, with its progress bar. hold_s: how long "Copied" stays up; copied: the bytes copied (may be 0).
+ * 0 copied, -1 failed (its screen shown for HOLD_S). */
+static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned long long *copied) {
     static const char *small[][2] = {{"/etc/L6Version.txt", "L6Version.txt"},
                                      {"/mnt/hbdata/.version", "hbdata.version"},
                                      {"/etc/starter.cfg", "starter.cfg"}};
     screen s;
-    char dst[128];
+    char dst[256];
     int in, out, i, r;
     off_t end;
     unsigned long long total, done = 0;
@@ -852,10 +915,10 @@ static int extract_fs0(knob_t *k, unsigned long *check0) {
     strcpy(s.sub, T_COPYING);
     strcpy(s.line1, T_STARTING);
     show(&s);
-    say("fs0: extract to " CICVER);
-    if (mkdir(CICVER, 0777) != 0 && errno != EEXIST) return fs0_fail(&s, "instmenu.fs0.no_dir", T_FS0_NO_DIR);
+    say("fs0: extract to %s", g_cicver);
+    if (mkdir(g_cicver, 0777) != 0 && errno != EEXIST) return fs0_fail(&s, "instmenu.fs0.no_dir", T_FS0_NO_DIR);
     for (i = 0; i < 3; i++) {
-        snprintf(dst, sizeof dst, CICVER "/%s", small[i][1]);
+        snprintf(dst, sizeof dst, "%s/%s", g_cicver, small[i][1]);
         r = copy_file(small[i][0], dst);
         say("fs0: %s -> %s", small[i][0], r == 0 ? "copied" : r > 0 ? "not on this CIC" : "FAILED");
     }
@@ -866,7 +929,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0) {
             char src[128];
             if (strncmp(e->d_name, "HmiMain", 7) || len < 5 || strcmp(e->d_name + len - 5, ".core")) continue;
             snprintf(src, sizeof src, "/mnt/hbdebug/core/%s", e->d_name);
-            snprintf(dst, sizeof dst, CICVER "/%s", e->d_name);
+            snprintf(dst, sizeof dst, "%s/%s", g_cicver, e->d_name);
             say("fs0: %s -> %s", src, copy_file(src, dst) == 0 ? "copied" : "FAILED");
         }
         closedir(d);
@@ -876,7 +939,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0) {
     total = end > 0 ? (unsigned long long)end : 0;
     if (lseek(in, 0, SEEK_SET) != 0) { close(in); return fs0_fail(&s, "instmenu.fs0.read_failed", T_FS0_READ); }
     say("fs0: %llu bytes%s", total, total ? "" : " (size not known)");
-    if ((out = open(CICVER "/fs0.img.part", O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
+    if ((out = open(g_fs0_part, O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
         close(in);
         return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
     }
@@ -903,16 +966,72 @@ static int extract_fs0(knob_t *k, unsigned long *check0) {
     }
     close(in);
     if (close(out) != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
-    unlink(CICVER "/fs0.img");
-    if (rename(CICVER "/fs0.img.part", CICVER "/fs0.img") != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
+    unlink(g_fs0_img);
+    if (rename(g_fs0_part, g_fs0_img) != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
     sync();
     say("fs0: %llu bytes copied", done);
+    if (copied) *copied = done;
     s.pct = 100;
     strcpy(s.sub, T_COPIED);
     snprintf(s.line1, sizeof s.line1, T_FS0_DONE, done >> 20);
     show(&s);
-    sleep(3);
+    if (hold_s > 0) sleep(hold_s);
     return 0;
+}
+
+/* ---- no iDrive controller: the flash is copied to the stick by itself, after a countdown ---- */
+
+/* The countdown: why there is no menu, and in how many seconds the copy starts. */
+static void fs0_wait_screen(screen *s, const char *why, int left) {
+    memset(s, 0, sizeof *s);
+    s->kind = SCR_MSG;
+    s->err = 1;
+    im_copy(s->title, T_TITLE, sizeof s->title);
+    im_copy(s->line1, why, sizeof s->line1);
+    snprintf(s->line2, sizeof s->line2, T_FS0_WAIT, left);
+}
+
+/* After the copy: where it is, and what to take from it for support. */
+static void fs0_done_screen(screen *s, unsigned long long bytes) {
+    memset(s, 0, sizeof *s);
+    s->kind = SCR_MSG;
+    im_copy(s->title, T_EXTRACT_FS0, sizeof s->title);
+    snprintf(s->line1, sizeof s->line1, T_FS0_DONE, bytes >> 20);
+    im_copy(s->line2, T_FS0_REMOVE, sizeof s->line2);
+    im_copy(s->line3, T_FS0_DONE_NEXT, sizeof s->line3);
+}
+
+/* The menu cannot run without the knob (code, why: as give_up's). Instead of only saying so, counts down FS0_WAIT_S,
+ * copies the flash to CICVER/ as Extract FS0 does (what adding support for the CIC's software takes), shows where it
+ * is, and tells the launcher that nothing is installed. No controller is muted here: k->fd is closed. */
+static int no_controller_fs0(knob_t *k, const char *code, const char *why) {
+    screen s;
+    unsigned long t0 = now_ms(), check0 = t0;
+    unsigned long long bytes = 0;
+    int left = -1, rc = -1;
+    char c[64];
+    say("ERROR %s: extracting FS0 in %d s", code, FS0_WAIT_S);
+    k->n = 0; /* nothing muted, nothing to keep muted */
+    for (;;) {
+        int l = FS0_WAIT_S - (int)((now_ms() - t0) / 1000);
+        if (g_stop) { say("fs0: stopped by a signal before the copy"); break; }
+        if (!stick_present()) { say("fs0: stick removed before the copy"); break; }
+        if (l <= 0) { rc = extract_fs0(k, &check0, 0, &bytes); break; }
+        if (l != left) {
+            left = l;
+            fs0_wait_screen(&s, why, l);
+            show(&s);
+        }
+        usleep(200000);
+    }
+    if (rc == 0) {
+        fs0_done_screen(&s, bytes);
+        show(&s);
+    }
+    snprintf(c, sizeof c, "none %s", code);
+    write_choice(c);
+    if (rc == 0) sleep(HOLD_S);
+    return 3;
 }
 
 /* ---- the menu and the progress ---- */
@@ -942,7 +1061,8 @@ static void cic_env_init(im_cic_env *env) {
     memset(env, 0, sizeof *env);
     env->codingtool_path = "/opt/bin/codingtool";
     env->cpl_dir = CPL_DIR;
-    env->stick_cplset = STICK_CPLSET;
+    env->stick_cplset = g_cplset;
+    env->apnnav_path = "/usr/bin/apnnav";
     env->popen_fn = popen;
     env->pclose_fn = pclose;
     env->log_fn = cic_log_cb;
@@ -963,6 +1083,9 @@ static int mark_reboot(void) {
     return 0;
 }
 
+/* The disconnect delay's row: its text, changed as the knob sets it. */
+static char g_off_label[32];
+
 /* stick_cpl: the stick carries CarPlay. Its switches are offered when CarPlay is on the CIC or about to be: before the
  * first install they are set on the stick, and that install takes them. */
 static void config_menu_build(const im_cic_env *env, int stick_cpl, item *cfg, int *ncfg, screen *s) {
@@ -972,29 +1095,77 @@ static void config_menu_build(const im_cic_env *env, int stick_cpl, item *cfg, i
     if (info.on_cic || stick_cpl) {
         cfg[n].label = info.autoopen_on ? T_AUTOOPEN_ON : T_AUTOOPEN_OFF;
         cfg[n++].code = "autoopen";
-        cfg[n].label = info.nosvs_on ? T_NOSVS_ON : T_NOSVS_OFF;
-        cfg[n++].code = "nosvs";
         cfg[n].label = info.rhd ? T_DRIVE_RHD : T_DRIVE_LHD;
         cfg[n++].code = "drive";
+        snprintf(g_off_label, sizeof g_off_label, T_OFF_DELAY_ROW, info.off_delay);
+        cfg[n].label = g_off_label;
+        cfg[n++].code = "offdelay";
+        if (info.has_apnnav || info.apnnav_on) {
+            cfg[n].label = info.apnnav_on ? T_APNNAV_ON : T_APNNAV_OFF;
+            cfg[n++].code = "apnnav";
+        }
     }
+    if (info.on_cic) { cfg[n].label = T_CLEAR_PAIRING; cfg[n++].code = "askpair"; }
     cfg[n].label = T_EXTRACT_FS0; cfg[n++].code = "fs0";
     cfg[n].label = T_BACK;        cfg[n++].code = "back";
     *ncfg = n;
     menu_screen(s, T_CONFIG, cfg, n);
 }
 
-/* A switch that could not be changed: why, for a few seconds. */
-static void toggle_failed(knob_t *k, unsigned long *check0, const char *name, const char *code, const char *why) {
+/* What could not be done: why, for a few seconds. */
+static void change_failed(knob_t *k, unsigned long *check0, const char *name, const char *what, const char *code,
+                          const char *why) {
     screen s;
     say("ERROR %s: %s", code, why);
     memset(&s, 0, sizeof s);
     s.kind = SCR_MSG;
     s.err = 1;
     im_copy(s.title, name, sizeof s.title);
-    strcpy(s.line1, T_TOGGLE_FAILED);
+    im_copy(s.line1, what, sizeof s.line1);
     snprintf(s.line2, sizeof s.line2, "%s (%s)", why, code);
     show(&s);
     hold_muted(k, check0, 4);
+}
+
+/* A switch that could not be changed. */
+static void toggle_failed(knob_t *k, unsigned long *check0, const char *name, const char *code, const char *why) {
+    change_failed(k, check0, name, T_TOGGLE_FAILED, code, why);
+}
+
+/* Clear paired phones asks once more, Back first. */
+static int pairing_menu_build(item *it, screen *s) {
+    it[0].label = T_BACK;  it[0].code = "back-config";
+    it[1].label = T_CLEAR; it[1].code = "clearpair";
+    menu_screen(s, T_CLEAR_PAIRING, it, 2);
+    return 2;
+}
+
+/* CarPlay's pairings removed (im_pairing_clear). 1 when the CIC is to restart now: something was removed, also when a
+ * file is left (CarPlay would start on half its pairing); 0 when nothing was there or nothing could be removed, after
+ * saying so. */
+static int run_pairing_clear(knob_t *k, unsigned long *check0) {
+    im_cic_env env;
+    const char *code = "", *why = "";
+    int removed = 0;
+    cic_env_init(&env);
+    if (im_pairing_clear(&env, &removed, &code, &why) != 0) {
+        sync();
+        change_failed(k, check0, T_CLEAR_PAIRING, T_CLEAR_FAILED, code, why);
+        return removed > 0;
+    }
+    sync();
+    if (removed == 0) {
+        screen s;
+        say("pairing: nothing to clear");
+        memset(&s, 0, sizeof s);
+        s.kind = SCR_MSG;
+        im_copy(s.title, T_CLEAR_PAIRING, sizeof s.title);
+        im_copy(s.line1, T_PAIRING_NONE, sizeof s.line1);
+        show(&s);
+        hold_muted(k, check0, 3);
+        return 0;
+    }
+    return 1;
 }
 
 /* What a toggle changed. */
@@ -1016,21 +1187,6 @@ static int run_autoopen_toggle(knob_t *k, unsigned long *check0) {
     return on_cic ? TOGGLE_CIC : TOGGLE_STICK;
 }
 
-/* A CarPlay switch file on and off (nosvs.on): its row in Config shows the new state. TOGGLE_*. */
-static int run_switch_toggle(knob_t *k, unsigned long *check0, const im_cpl_switch *sw) {
-    im_cic_env env;
-    const char *code = "", *why = "";
-    int new_state = 0, on_cic;
-    cic_env_init(&env);
-    on_cic = im_cpl_on_cic(&env);
-    if (im_cpl_switch_toggle(&env, sw, &new_state, &code, &why) != 0) {
-        toggle_failed(k, check0, sw->name, code, why);
-        return TOGGLE_FAILED;
-    }
-    sync();
-    return on_cic ? TOGGLE_CIC : TOGGLE_STICK;
-}
-
 /* LHD and RHD: its row in Config shows the new side. CarPlay reads it at the next Connect. TOGGLE_*. */
 static int run_drive_toggle(knob_t *k, unsigned long *check0) {
     im_cic_env env;
@@ -1044,6 +1200,38 @@ static int run_drive_toggle(knob_t *k, unsigned long *check0) {
     }
     sync();
     return on_cic ? TOGGLE_CIC : TOGGLE_STICK;
+}
+
+/* Asian CIC apnnav RAM patch switch (apnnav.on): its row in Config shows the new state. TOGGLE_*. */
+static int run_apnnav_toggle(knob_t *k, unsigned long *check0) {
+    im_cic_env env;
+    const char *code = "", *why = "";
+    int new_state = 0, on_cic;
+    cic_env_init(&env);
+    on_cic = im_cpl_on_cic(&env);
+    if (im_apnnav_toggle(&env, &new_state, &code, &why) != 0) {
+        toggle_failed(k, check0, T_APNNAV, code, why);
+        return TOGGLE_FAILED;
+    }
+    sync();
+    return on_cic ? TOGGLE_CIC : TOGGLE_STICK;
+}
+
+/* The disconnect delay set with the knob: written when it differs from what is there. Its row shows it. TOGGLE_*
+ * (TOGGLE_FAILED also when nothing changed). */
+static int run_off_delay_set(knob_t *k, unsigned long *check0, int seconds) {
+    im_cic_env env;
+    im_cpl_info info;
+    const char *code = "", *why = "";
+    cic_env_init(&env);
+    im_cpl_read_info(&env, &info);
+    if (info.off_delay == seconds) { say("offdelay.txt: %d s as before, not written", seconds); return TOGGLE_FAILED; }
+    if (im_off_delay_set(&env, seconds, &code, &why) != 0) {
+        toggle_failed(k, check0, T_OFF_DELAY, code, why);
+        return TOGGLE_FAILED;
+    }
+    sync();
+    return info.on_cic ? TOGGLE_CIC : TOGGLE_STICK;
 }
 
 /* Close after a switch on the CIC was changed: the switches apply from the next CIC start. */
@@ -1095,12 +1283,13 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
     item mainv[IM_MAX_ITEMS], cfgv[IM_MAX_ITEMS], askv[2], rsv[2];
     const item *items;
     int nmain = 0, ncfg = 0, n, pid, rc, i, done = 0, redraw, changed = 0, restart = 0, support, toggled;
+    int editing = 0, edit_row = 0; /* the disconnect delay is being set: the knob turns em, not m */
     im_u32 base = 0;
-    char path[40];
+    char path[40], bname[IM_BUILD_NAME_MAX + 1];
     const char *which = "", *doing = T_INSTALLING, *failed = T_INSTALL_FAILED;
     const IbaProfile *prof;
     knob_t k;
-    im_menu m;
+    im_menu m, em;
     screen s;
     im_cic_env cenv;
     static sampler smp;
@@ -1128,23 +1317,39 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
         return give_up("instmenu.hmi.no_access", T_HMI_NO_ACCESS);
     }
     k.io.ctx = &k.fd; k.io.rd = as_rd; k.io.wr = as_wr;
-    if ((prof = im_build_profile(&k.io)) != 0) say("build: CarPlay's HmiMain profile %s", prof->name);
-    else {
+    bname[0] = 0;
+    if ((rc = im_build_name(&k.io, base, bname, sizeof bname)) == IM_OK) say("build: HmiMain %s", bname);
+    else say("build: HmiMain's build name not found (code %d)", rc);
+    if ((prof = im_build_profile(&k.io)) != 0) {
+        say("build: CarPlay's HmiMain profile %s", prof->name);
+        /* the build's own name, else the profile's (a build whose name is not found in memory) */
+        if (im_build_update_recommended(bname[0] ? bname : prof->name)) {
+            say("build: before B1107 (older USB host driver): a software update is recommended");
+            if (support == IM_SUPPORT_YES) support = IM_SUPPORT_RECOMMEND; /* a coding text says more: it stays */
+        }
+    } else if ((rc = im_build_loads_plugins(&k.io, base)) == 0) {
+        say("build: HmiMain does not load " IM_PLUGIN_FRAMEWORK ", so no plugin: the CIC needs a software update; "
+            "only Extract FS0 and Close");
+        support = IM_SUPPORT_UPDATE;
+        nmain = unsupported_menu_build(mainv);
+    } else {
+        if (rc < 0) say("build: HmiMain's libraries not readable (code %d)", rc);
         say("build: CarPlay has no profile for this HmiMain: only Extract FS0 and Close");
-        support = IM_SUPPORT_NO;
+        support = IM_SUPPORT_BUILD;
         nmain = unsupported_menu_build(mainv);
     }
     if ((rc = im_layout_read(&k.io, base, &k.l, &which)) != IM_OK) {
         say("layout: code %d at %s", rc, which);
         close(k.fd);
-        return give_up("instmenu.ctrl.layout", T_HMI_UNKNOWN);
+        return no_controller_fs0(&k, "instmenu.ctrl.layout", support == IM_SUPPORT_UPDATE ? T_SUPPORT_UPDATE : T_HMI_UNKNOWN);
     }
     for (i = 0; i < IM_KINDS; i++)
-        say("%s: controller vtable 0x%08x, gate +0x%x, proxy +0x%x, turn member +0x%x, push member +0x%x", kKind[i],
-            k.l.k[i].vt_ctrl, k.l.k[i].gate, k.l.k[i].proxy, k.l.k[i].m_turn, k.l.k[i].m_push);
+        say("%s: controller vtable 0x%08x, gate +0x%x, proxy +0x%x, turn member +0x%x, push member +0x%x, values +0x%x, "
+            "range +0x%x", kKind[i], k.l.k[i].vt_ctrl, k.l.k[i].gate, k.l.k[i].proxy, k.l.k[i].m_turn, k.l.k[i].m_push,
+            k.l.k[i].vals, k.l.k[i].range);
     if (find_controllers(&k.io, k.fd, &k.l, k.c, &k.n) != IM_OK) {
         close(k.fd);
-        return give_up("instmenu.ctrl.not_found", T_CTRL_NOT_FOUND);
+        return no_controller_fs0(&k, "instmenu.ctrl.not_found", support == IM_SUPPORT_UPDATE ? T_SUPPORT_UPDATE : T_CTRL_NOT_FOUND);
     }
     for (i = 0; i < k.n; i++) {
         if (im_read_knob(&k.io, &k.l, &k.c[i]) != IM_OK) say("controller %d: knob read: errno %d", i, errno);
@@ -1156,7 +1361,7 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
     }
     if (!nccs) { /* the other kind alone: not the car's knob on any CIC seen, and the menu could not be left with it */
         close(k.fd);
-        return give_up("instmenu.ctrl.not_found", T_CTRL_NOT_FOUND);
+        return no_controller_fs0(&k, "instmenu.ctrl.not_found", support == IM_SUPPORT_UPDATE ? T_SUPPORT_UPDATE : T_CTRL_NOT_FOUND);
     }
     for (i = 0; i < k.n; i++) {
         if ((rc = im_mute(&k.io, &k.c[i])) != IM_OK) {
@@ -1202,7 +1407,7 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
             return give_up("instmenu.ctrl.read_failed", T_CTRL_LOST);
         }
         while (r != IM_MENU_CHOSEN && sampler_next(&smp, &e)) { /* every controller HmiMain acts on */
-            int ri = im_menu_feed(&m, e.c, e.pos, e.push);
+            int ri = im_menu_feed(editing ? &em : &m, e.c, e.pos, e.push);
             if (nturns < LOG_TURNS) {
                 nturns++;
                 say("controller %d: knob %d, push %d%s", e.c, e.pos, e.push,
@@ -1212,6 +1417,25 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
             if (ri != IM_MENU_NONE) r = ri;
         }
         if (r != IM_MENU_NONE) idle0 = now_ms();
+        if (editing && r != IM_MENU_NONE) { /* the delay: each step of the knob is IM_OFF_DELAY_STEP s, a press sets it */
+            int secs = em.sel * IM_OFF_DELAY_STEP;
+            snprintf(g_off_label, sizeof g_off_label, T_OFF_DELAY_ROW, secs);
+            if (r == IM_MENU_CHOSEN) {
+                say("disconnect delay: %d s chosen", secs);
+                editing = 0;
+                toggled = run_off_delay_set(&k, &check0, secs);
+                if (toggled > changed) changed = toggled;
+                config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s);
+                items = cfgv;
+                n = ncfg;
+                im_menu_init(&m, n);
+                if (edit_row < n) { m.sel = edit_row; s.sel = edit_row; }
+                show(&s);
+                sampler_restart(&smp);
+                idle0 = now_ms();
+            } else redraw = 1;
+            r = IM_MENU_NONE;
+        }
         if (r == IM_MENU_CHOSEN) {
             const char *code = items[m.sel].code;
             int keep_sel = 0;
@@ -1223,20 +1447,23 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
             } else if (!strncmp(code, "ask-", 4)) {
                 n = uninstall_menu_build(code, askv, &s);
                 items = askv;
+            } else if (!strcmp(code, "askpair")) {
+                n = pairing_menu_build(askv, &s);
+                items = askv;
+            } else if (!strcmp(code, "back-config") ||
+                       (!strcmp(code, "clearpair") && !run_pairing_clear(&k, &check0))) {
+                config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s); /* back on its row */
+                items = cfgv;
+                n = ncfg;
+                for (i = 0; i < n; i++)
+                    if (!strcmp(cfgv[i].code, "askpair")) keep_sel = i;
+                idle0 = now_ms();
             } else if (!strcmp(code, "cancel") && changed == TOGGLE_CIC && items != rsv) {
                 n = restart_menu_build(rsv, &s);
                 items = rsv;
             } else if (!strcmp(code, "autoopen")) {
                 keep_sel = m.sel;
                 toggled = run_autoopen_toggle(&k, &check0);
-                if (toggled > changed) changed = toggled;
-                config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s);
-                items = cfgv;
-                n = ncfg;
-                idle0 = now_ms();
-            } else if (!strcmp(code, "nosvs")) {
-                keep_sel = m.sel;
-                toggled = run_switch_toggle(&k, &check0, &im_sw_nosvs);
                 if (toggled > changed) changed = toggled;
                 config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s);
                 items = cfgv;
@@ -1250,13 +1477,36 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
                 items = cfgv;
                 n = ncfg;
                 idle0 = now_ms();
+            } else if (!strcmp(code, "apnnav")) {
+                keep_sel = m.sel;
+                toggled = run_apnnav_toggle(&k, &check0);
+                if (toggled > changed) changed = toggled;
+                config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s);
+                items = cfgv;
+                n = ncfg;
+                idle0 = now_ms();
+            } else if (!strcmp(code, "offdelay")) { /* the knob sets it now: left -, right +, a press confirms */
+                im_cpl_info info;
+                im_cpl_read_info(&cenv, &info);
+                keep_sel = edit_row = m.sel;
+                editing = 1;
+                im_menu_init(&em, IM_OFF_DELAY_MAX / IM_OFF_DELAY_STEP + 1);
+                em.sel = info.off_delay / IM_OFF_DELAY_STEP;
+                im_copy(s.sub, T_OFF_DELAY_HINT, sizeof s.sub);
+                idle0 = now_ms();
             } else if (!strcmp(code, "back") || !strcmp(code, "fs0")) {
-                if (!strcmp(code, "fs0")) extract_fs0(&k, &check0);
+                if (!strcmp(code, "fs0")) extract_fs0(&k, &check0, 3, 0);
                 items = mainv;
                 n = nmain;
                 main_menu_screen(&s, items, n, support);
                 idle0 = now_ms();
             } else {
+                if (!strcmp(code, "clearpair")) { /* removed: CarPlay still holds them in memory, so restart now */
+                    changed = TOGGLE_CIC;
+                    restart = mark_reboot() == 0;
+                    say("paired phones cleared: %s", restart ? "restart now" : "cannot restart, applies after the next restart");
+                    code = "cancel";
+                }
                 if (!strcmp(code, "restart") || !strcmp(code, "later")) {
                     restart = !strcmp(code, "restart") && mark_reboot() == 0;
                     say("switches changed: %s", restart ? "restart now" : "restart later");
@@ -1361,8 +1611,18 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
 int main(int argc, char **argv) {
     int i, has_cpl = 0, has_aa = 0, inst_cpl = 0, inst_aa = 0, rc, prc;
     struct sched_param sp;
-    g_log = fopen(LOGF, "a");
+    int stick = stick_paths();
+    if (stick == 0) g_log = fopen(g_logf, "a");
     say("=== instmenu %s", argc > 1 ? argv[1] : "");
+    say("stick: %s", g_usb);
+    /* restore gives the knob back with or without a stick; the menu needs one for its log and the CarPlay settings */
+    if (stick != 0 && !(argc == 2 && !strcmp(argv[1], "restore"))) {
+        const char *u = getenv("INST_STICK");
+        fprintf(stderr, "instmenu: INST_STICK \"%.100s\" is not the stick's folder (an absolute path, under %u bytes)\n",
+                u ? u : "(not set)", (unsigned)sizeof g_usb);
+        write_choice("none instmenu.stick.none");
+        return 2;
+    }
     if (argc == 2 && !strcmp(argv[1], "restore")) {
         rc = restore();
         if (g_log) fclose(g_log);
@@ -1377,8 +1637,8 @@ int main(int argc, char **argv) {
     }
     if (!has_cpl && !has_aa) { say("ERROR nothing to offer"); write_choice("none instmenu.usage"); return 2; }
     {
-        char ft[FOOT_LEN + 1];
-        if (foot(ft) != 0) { say("ERROR instmenu.screen.failed"); write_choice("none instmenu.screen.failed"); return 2; }
+        char names[BG_LEN + 1];
+        if (bg(names) != 0) { say("ERROR instmenu.screen.failed"); write_choice("none instmenu.screen.failed"); return 2; }
     }
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);

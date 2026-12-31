@@ -14,6 +14,12 @@
 #include "cp_stream.h"
 #include "cp_usb.h"
 
+enum iphone_wired_state {
+    IPHONE_WIRED_PAIRING,    /* generating first-time pairing keys */
+    IPHONE_WIRED_UNLOCK,     /* iPhone is locked (PasswordProtected) */
+    IPHONE_WIRED_TRUST,      /* waiting for "Trust" tap (PairingDialogResponsePending) */
+};
+
 struct iphone_wired_config {
     /* Pair records go to <state_dir>/lockdown/<UDID>.plist, the accessory's
      * SystemBUID to <state_dir>/lockdown/SystemBUID. Must exist. */
@@ -21,6 +27,8 @@ struct iphone_wired_config {
     const char *label;        /* lockdown Label, default "carplay" */
     /* Polled while waiting for the user to unlock or trust; non-zero stops. */
     int (*cancelled)(void *user);
+    /* Optional: called when first-time pairing needs keygen or a user action. */
+    void (*on_state)(enum iphone_wired_state state, void *user);
     void *user;
 };
 
@@ -32,9 +40,13 @@ struct iphone_wired {
     void *priv;
 };
 
+/* Error return codes from iphone_wired_open() (0 = ok, -1 = other error). */
+#define IPHONE_WIRED_ERR_DENIED -2   /* the iPhone's user declined to trust */
+
 /* Runs everything up to an open carkit stream. Waits up to timeout_ms, most
- * of it for the user to tap "Trust" the first time. Returns 0, or -1 with
- * the reason logged. Does not own usb. */
+ * of it for the user to tap "Trust" the first time. Returns 0,
+ * IPHONE_WIRED_ERR_DENIED if the user declined pairing, or -1 with the reason
+ * logged. Does not own usb. */
 int iphone_wired_open(struct cp_usb *usb, const struct iphone_wired_config *config, int timeout_ms,
                       struct iphone_wired *out);
 /* Closes the carkit stream, the lockdown session and usbmux. Call once

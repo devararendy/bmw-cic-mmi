@@ -106,9 +106,11 @@
  * lwIP (the NCM reader, core lock held) and changes no pcb state but this flag. ACKs lwIP sends itself at once
  * (TF_ACK_NOW: a segment out of order, a duplicate, a FIN) are not affected. */
 struct tcp_pcb;
-void cp_net_ack_hook(struct tcp_pcb *pcb);
+struct tcp_hdr;
+struct pbuf;
+void cp_net_ack_hook(struct tcp_pcb *pcb, const struct tcp_hdr *hdr, const struct pbuf *p);
 #define LWIP_HOOK_TCP_INPACKET_PCB(pcb, hdr, optlen, opt1len, opt2, p)                     \
-    (((p)->tot_len != 0 && (pcb)->state == ESTABLISHED) ? (cp_net_ack_hook(pcb), ERR_OK) : ERR_OK)
+    (((p)->tot_len != 0 && (pcb)->state == ESTABLISHED) ? (cp_net_ack_hook((pcb), (hdr), (p)), ERR_OK) : ERR_OK)
 /* A standalone window update (tcp_recved, when the app's read moves the window's right edge this far past what
  * was last announced) costs an extra bulk OUT. lwIP's default, min(TCP_WND / 4, 4 * TCP_MSS) = 5760 bytes,
  * fires frequently during heavy video on top of the once-per-transfer ACKs. Every ACK still carries the current
@@ -175,10 +177,15 @@ void cp_net_ack_hook(struct tcp_pcb *pcb);
 #define MIB2_STATS                      0
 /* LWIP_DEBUG is tested with #ifdef: leave it undefined for no debug code. */
 #define LWIP_CHECKSUM_ON_COPY           1
+/* Per-netif checksum control so wireless (cp_net_eth, already protected by 802.11 CRC-32 FCS,
+ * WPA2 CCMP MIC, USB CRC-16, and AirPlay Poly1305 AEAD) can skip redundant software RX TCP/UDP
+ * payload checksumming while keeping TX generation, IP/ICMP/ICMPv6 checks, and wired NCM's
+ * full RX check intact. */
+#define LWIP_CHECKSUM_CTRL_PER_NETIF    1
 /* The Internet checksum: lwIP's algorithm 3 (32-bit words, 17 SH4 instructions per 8 bytes at -Os against
  * algorithm 2's 7 per 2: ~2000 fewer per 1440-byte segment; same result). Every call goes through
- * cp_lwip_chksum (src/net/cp_net.c), which times those over 512 bytes for the timing net rx line and calls
- * lwip_standard_chksum. */
+ * cp_lwip_chksum (src/net/cp_net.c), which times those over 512 bytes when NCM logging is active
+ * and calls lwip_standard_chksum. */
 #define LWIP_CHKSUM_ALGORITHM           3
 unsigned short cp_lwip_chksum(const void *dataptr, int len);
 #define LWIP_CHKSUM                     cp_lwip_chksum

@@ -36,4 +36,10 @@ void sys_arch_netconn_sem_free(void);
 #define LWIP_NETCONN_THREAD_SEM_ALLOC() sys_arch_netconn_sem_alloc()
 #define LWIP_NETCONN_THREAD_SEM_FREE() sys_arch_netconn_sem_free()
 
+/* Coalesce consumer wake-ups on a bulk TCP socket's recvmbox (ap_screen) until
+ * thresh segments are queued, TCP_PSH / a short segment arrives, or a netif flush runs. */
+void cp_lwip_mbox_set_coalesce(sys_mbox_t *mbox, int thresh);
+void cp_lwip_mbox_defer_next(int defer);
+void cp_lwip_mbox_flush_deferred(void);
+
 #endif

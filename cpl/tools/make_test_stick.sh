@@ -6,6 +6,7 @@
 #                         android.txt and scrcpy's server. The DSP decoder and the helper programs stay the release's.
 # The test stick carries no name, drive side, button, frame rate or auto-open setting and no MFi identity: the CIC keeps
 # its own. (nosvs.on is the exception: install.sh always removes it when it is not on the stick.)
+# AA_STICK=<a stick-test of this script with Android Auto> instead of AA_ZIP takes Android Auto's files from there.
 # With AA_ZIP=<AAPlugin-1.1.3.zip> (github.com/josemalm32/bmw-cic-androidauto, release 1.1.3) both sticks also carry
 # Android Auto: the menu then offers Install both, and stick-recovery removes both. Its files are the release's,
 # but for libaahmi.so (its HMI part) when build_gcc14.sh made one: the DSP decoder needs TI's C6000 compiler to build. AAHU.CRT / AAHU.KEY come with that zip.
@@ -31,8 +32,13 @@ cp "$SCRCPY_SERVER" "$K/CPL/scrcpy-server"
 if [ -f "$BIN/instmenu" ]; then cp "$BIN/instmenu" "$K/INSTMENU/"; cp "$CPL/../com/instmenu/NOTICE.md" "$K/INSTMENU-NOTICE.md"; fi   # the menu with this fork's line and date
 { echo "CPL/scrcpy-server: the unchanged server of scrcpy v5.1, https://github.com/Genymobile/scrcpy"; echo "Copyright (C) 2018 Genymobile, (C) 2018-2026 Romain Vimont. Apache License 2.0:"; echo; awk "/Apache License/ {p = 1} p; /END OF TERMS/ {exit}" "$CPL/../aa/third_party/mbedtls/LICENSE"; } > "$K/SCRCPY-LICENSE.txt"
 echo "$(cat "$REL/VERSION")-${STICK_TAG:-test}" > "$K/VERSION"
-if [ -n "${AA_ZIP:-}" ]; then
-  A=$(mktemp -d); trap 'rm -rf "$A"' EXIT; unzip -q "$AA_ZIP" -d "$A"
+if [ -n "${AA_STICK:-}" ]; then   # its files from an older test stick of this script, once that one's checksums are right
+  (cd "$AA_STICK" && shasum -a 256 -c SHA256SUMS.txt >/dev/null) || { echo "$AA_STICK: a file is not the one listed" >&2; exit 1; }
+fi
+if [ -n "${AA_ZIP:-}${AA_STICK:-}" ]; then
+  A=$(mktemp -d); trap 'rm -rf "$A"' EXIT
+  if [ -n "${AA_ZIP:-}" ]; then unzip -q "$AA_ZIP" -d "$A"
+  else cp -R "$AA_STICK/AAP" "$AA_STICK"/AAHU.* "$AA_STICK"/AAPLUGIN-*.md "$AA_STICK/MBEDTLS-LICENSE.txt" "$A/"; enc "$AA_STICK/INSTMENU/aa.sh" "$A/copie_scr.sh"; fi
   cp -R "$A/AAP" "$A"/AAHU.* "$A"/AAPLUGIN-*.md "$A/MBEDTLS-LICENSE.txt" "$K/"
   # libaahmi.so with this repository's fixes, over the release's; its texts are found by size and hash in texts.bin
   if [ -f "$BIN/aa/libaahmi.so" ]; then cmp "$BIN/aa/texts.bin" "$K/AAP/texts.bin"; cp "$BIN/aa/libaahmi.so" "$K/AAP/"; fi

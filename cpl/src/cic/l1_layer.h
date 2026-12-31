@@ -126,7 +126,9 @@ void l1_handback(const char *why);
  *    HmiMain's either is seen first (blocked) or comes after ours (and replaces it).
  *  - fn(CPL_L1AUTO_SHOWN), once it is shown.
  *  - Until the plugin's job takes over, fn(CPL_L1AUTO_MAY) is asked every auto_ms: 0 gives the screen back (capture
- *    bound, then the list {256, 28} unless HmiMain has shown one of its own since).
+ *    bound, then the list {256, 28} unless HmiMain has shown one of its own since; {256} alone if
+ *    fn(CPL_L1AUTO_NO_VIEW) says 1: without a video signal cid 28 is whatever the capture buffer holds, and it shows
+ *    through the menu until HmiMain's own list comes).
  *  - Until then, a list of HmiMain's on display 0 without cid 28 is answered at once, in the hook on HmiMain's thread:
  *    fn(CPL_L1AUTO_MAY) 1 shows ours over it again, 0 gives the screen back (no list: HmiMain's is up).
  *  - Until then too, once the flip thread has given the screen back (fn said 0, or a cid 28 list came), fn(CPL_L1AUTO_MAY)
@@ -134,7 +136,8 @@ void l1_handback(const char *why);
  *    and L1 come back as at the first picture. A show given back again within 2 s doubles that wait (up to 3 s).
  *  - From l1_take on (the plugin's own show: HmiMain's menu surface has alpha 0 then) the question goes on every auto_ms,
  *    so that a camera or parking view never waits for the plugin's next job. 0 binds the capture back, shows {256, 28}
- *    and gives the menu surface its opacity back (HmiMain's SetAlpha had sent alpha 0 on to layermanager). The state is
+ *    (or {256}, as above) and gives the menu surface its opacity back (HmiMain's SetAlpha had sent alpha 0 on to
+ *    layermanager). The state is
  *    L1ST_GIVEN until the plugin has put HmiMain's own alpha and list back (l1_handback, then l1_auto_end). Until then,
  *    and at a camera's list, HmiMain's lists get the menu (256) that its alpha 0 keeps out of them. Until then too, ours
  *    comes back as above once fn(CPL_L1AUTO_MAY) has said 1 for again_ms (the user back while the job still waits).
@@ -164,6 +167,11 @@ void l1_set_width(unsigned w);
 /* HmiMain's show lists on display 0 so far (through the hook; the plugin's own, by dlsym, are not counted). The
  * plugin re-shows its list only when this count changes, since blindly re-showing blanks L1 each time. */
 unsigned long l1_hmi_shows(void);
+/* Plugin, before l1_take: its list over L1 is kept (cid of its menu layer; 0 off, as after l1_handback). While L1 is
+ * ours, HmiMain's lists on display 0 without cid 28 are then not shown at all: each one garbled the picture for a frame
+ * or two until the re-assert (seen in the car with the menu layer over L1), and the plugin's own list is the one HmiMain's
+ * would be replaced with anyway. Not counted by l1_hmi_shows. */
+void l1_keep_list(int cid);
 /* Flip thread: picture in surface idx (0..L1_NSURF-1) is the new front (re-assert with it while taken), its ycc
  * word (with CPR_YCC_W, the picture's width: L1's window, written in the same update as the surface). 0: done, and
  * the surface that was on screen before is off it (applied at a vsync, or L1 is not on screen): the DSP may be told

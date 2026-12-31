@@ -5,6 +5,11 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __QNXNTO__
+#include <pthread.h>
+#include <sched.h>
+#endif
+
 #include <mbedtls/asn1write.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
@@ -14,11 +19,17 @@
 #include <mbedtls/x509_crt.h>
 
 #include "cp_log.h"
+#include "rsa_keygen.h"
 #include "tls_stream.h"
 
 #define TAG "lockdown"
 #define PROTOCOL_VERSION "2"
 #define MAX_MESSAGE (1024 * 1024)
+#ifdef __QNXNTO__
+/* Lower the worker thread strictly below io-usb (10) and HmiMain (11) while
+ * generating the two RSA-2048 keys, matching the screen receive thread floor. */
+#define PAIR_KEYGEN_PRIO 8
+#endif
 
 struct lockdown {
     struct cp_stream *mux;     /* the usbmux connection */
@@ -255,7 +266,14 @@ static int make_cert(mbedtls_pk_context *subject, const char *subject_name, mbed
 static int make_rsa(mbedtls_pk_context *pk, mbedtls_ctr_drbg_context *drbg)
 {
     int rc = mbedtls_pk_setup(pk, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA));
-    return rc ? rc : mbedtls_rsa_gen_key(mbedtls_pk_rsa(*pk), mbedtls_ctr_drbg_random, drbg, 2048, 65537);
+    return rc ? rc : cp_rsa_gen_key_2048(mbedtls_pk_rsa(*pk), mbedtls_ctr_drbg_random, drbg);
+}
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_key, size_t len,
@@ -267,7 +285,14 @@ int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_ke
     unsigned char *pem = malloc(8192);
     unsigned char *dev = malloc(len + 1);
     char host_id[37];
+    int64_t started_ms = mono_ms();
     int rc = -1, step = 0;
+#ifdef __QNXNTO__
+    int orig_policy = 0;
+    struct sched_param orig_param;
+    int prio_lowered = 0;
+    memset(&orig_param, 0, sizeof(orig_param));
+#endif
     pr->dict = NULL;
     mbedtls_entropy_init(&entropy);
     mbedtls_ctr_drbg_init(&drbg);
@@ -280,6 +305,26 @@ int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_ke
     memcpy(dev, device_public_key, len);
     dev[len] = '\0';
     LOGI(TAG, "generating the pair record (two RSA-2048 keys)");
+#ifdef __QNXNTO__
+    {
+        int grc = pthread_getschedparam(pthread_self(), &orig_policy, &orig_param);
+        if (grc != 0) {
+            LOGW(TAG, "pair record: could not read thread priority (rc %d)", grc);
+        } else if (orig_param.sched_priority > PAIR_KEYGEN_PRIO) {
+            struct sched_param param = orig_param;
+            param.sched_priority = PAIR_KEYGEN_PRIO;
+            int src = pthread_setschedparam(pthread_self(), orig_policy, &param);
+            if (src == 0) {
+                prio_lowered = 1;
+                LOGI(TAG, "pair record: thread priority %d -> %d for keygen",
+                     orig_param.sched_priority, PAIR_KEYGEN_PRIO);
+            } else {
+                LOGW(TAG, "pair record: could not lower thread priority %d -> %d (rc %d)",
+                     orig_param.sched_priority, PAIR_KEYGEN_PRIO, src);
+            }
+        }
+    }
+#endif
     if ((rc = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
                                     (const unsigned char *)"cp-pair", 7)) != 0 || (++step, 0) ||
         (rc = mbedtls_pk_parse_public_key(&device, dev, len + 1)) != 0 || (++step, 0) ||
@@ -309,8 +354,17 @@ int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_ke
     }
     pr->dict = d;
     d = NULL;
+    LOGI(TAG, "pair record generated in %lld ms", (long long)(mono_ms() - started_ms));
     rc = 0;
 done:
+#ifdef __QNXNTO__
+    if (prio_lowered) {
+        int rrc = pthread_setschedparam(pthread_self(), orig_policy, &orig_param);
+        if (rrc != 0)
+            LOGW(TAG, "pair record: could not restore thread priority to %d (rc %d)",
+                 orig_param.sched_priority, rrc);
+    }
+#endif
     pl_free(d);
     free(pem);
     free(dev);
@@ -386,7 +440,10 @@ int pair_record_save(const struct pair_record *pr, const char *path)
         ok = 0;
     free(xml);
     if (!ok || rename(tmp, path) != 0) {
-        LOGE(TAG, "could not write the pair record %s", path);
+        /* The file name is the phone's UDID, so only the folder is logged. */
+        const char *slash = strrchr(path, '/');
+        LOGE(TAG, "could not write the pair record in %.*s", slash ? (int)(slash - path) : 1,
+             slash ? path : ".");
         remove(tmp);
         return -1;
     }

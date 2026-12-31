@@ -41,6 +41,11 @@ void cp_net_stop(struct cp_net *n);
  * clears TF_ACK_DELAY so that lwIP's tcp_ack() only marks the ACK, for frames the NCM reader hands in (its flush
  * follows); segments from any other netif keep lwIP's own rule. */
 struct tcp_pcb;
-void cp_net_ack_hook(struct tcp_pcb *pcb);
+struct tcp_hdr;
+struct pbuf;
+void cp_net_ack_hook(struct tcp_pcb *pcb, const struct tcp_hdr *hdr, const struct pbuf *p);
+/* Wireless netif (cp_net_eth.c) ACK pacing state; called under LOCK_TCPIP_CORE(). */
+void cp_net_eth_input_set(int active);
+void cp_net_eth_ack_reset(void);
 
 #endif

@@ -36,9 +36,10 @@ void cp_net_eth_rx(struct cp_net_eth *e, const uint8_t *frame, size_t len);
 void cp_net_eth_rx_batch(struct cp_net_eth *e, const uint8_t *const *frames, const size_t *lens,
                          size_t count);
 
-/* TCP ACKs. lwIP acknowledges every second data segment at once and only marks the other one (TF_ACK_DELAY), for its
- * 250 ms timer. The receiver calls cp_net_eth_flush_acks() once the phone has gone quiet, so a burst of segments costs
- * about one ACK per two, and the last one is not left for the timer. Neither rx call flushes.
+/* TCP ACKs. Wireless acknowledges every 8th in-order data segment at once (via cp_net_ack_hook) and only marks
+ * the rest (TF_ACK_DELAY). The receiver calls cp_net_eth_flush_acks() once the radio is quiet (ACK_QUIET_MS), so
+ * burst tails go out promptly while heavy video cuts ACK bulk OUT traffic sharply. Duplicate ACKs (out of order),
+ * FIN ACKs, and window updates still go out immediately. Neither rx call flushes.
  * cp_net_eth_acks_held: TCP data has come in since the last flush (an ACK may be marked but not sent).
  * cp_net_eth_flush_acks: sends every marked ACK now (takes the core lock); nothing if none can be held. Both from
  * the thread that calls the rx functions. */

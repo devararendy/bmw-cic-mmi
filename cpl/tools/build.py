@@ -83,11 +83,16 @@ def third_party_sources(lib):
     return srcs
 
 
-def patched_tree(b, lib, *patches):
-    """A copy of the submodule third_party/<lib> under the build directory with these files of patches/ applied, one after
-    the other; the submodule is never modified. Every context and removed line must be where the patch says it is."""
-    src, dst = ROOT / 'third_party' / lib, b / 'patched' / lib
-    third_party_sources(lib)   # stops here if the submodule is not checked out
+def patched_tree(b, lib, *patches, src=None):
+    """A copy of third_party/<lib> (or `src`, when given) under the build directory with these files of patches/
+    applied, one after the other; the source tree is never modified. Every context and removed line must be where the
+    patch says it is."""
+    if src is None:
+        src = ROOT / 'third_party' / lib
+        third_party_sources(lib)   # stops here if the submodule is not checked out
+    else:
+        src = Path(src)
+    dst = b / 'patched' / lib
     files, name, at = {}, None, 0
     for patch, line in ((p, l) for p in patches for l in (ROOT / 'patches' / p).read_text(encoding='latin-1').splitlines()):
         if line.startswith('--- '):
@@ -140,23 +145,46 @@ def fnv1a(data):
     return h
 
 
+def sha256(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def blob_inputs(image):
+    """SHA-256 over all that decides a decoder blob: com/c64avc's sources and scripts, the TI compiler, the image, its
+    stock file and dsp_build.sh's flags. Contents only: dates and paths outside the repo do not count."""
+    if not os.environ.get('TI_CGT'):
+        raise SystemExit('set TI_CGT to the TI C6000 7.4.24 compiler (or use --no-blob)')
+    cgt = Path(os.environ['TI_CGT'])
+    lines = [f'IMAGE={image}'] + [f'{v}={os.environ.get(v, "")}' for v in ('INT_THRESHOLD', 'EXTRA_CFLAGS')]
+    for base, subs in ((DSP, ('src', 'shim', 'scripts')), (cgt, ('bin', 'include', 'lib'))):
+        for f in sorted(f for sub in subs for f in (base / sub).rglob('*')):
+            if f.is_file() and '__pycache__' not in f.parts:
+                lines.append(f'{f.relative_to(base).as_posix()} {sha256(f)}')
+    stock = os.environ.get(f'STOCK_IMAGE_{image}') or os.environ.get('STOCK_IMAGE')
+    for name, f in (('stock', stock), ('RTS_HELPERS', os.environ.get('RTS_HELPERS'))):
+        lines.append(f'{name} {sha256(Path(f)) if f and Path(f).is_file() else f}')
+    return hashlib.sha256('\n'.join(lines).encode()).hexdigest()
+
+
 def h264_blob(image='2356132'):
-    """com/c64avc's blob for a DSP image in the file format dspload reads; build it if it is stale."""
+    """com/c64avc's blob for a DSP image in the file format dspload reads. Built again unless blob.sha256, written after
+    the last build here, has the hash of today's inputs and of the blob and map that are there."""
     d = 'dsp-c64avc' if image == '2356132' else f'dsp-{image}-c64avc'
-    blob, bmap = DSP_BUILD / d / 'blob.bin', DSP_BUILD / d / 'blob.map'
-    srcs = [f for sub in ('src', 'shim', 'scripts') for f in (DSP / sub).rglob('*')
-            if f.is_file() and '__pycache__' not in f.parts]
-    newest = max(f.stat().st_mtime for f in srcs)
-    if blob.exists() and blob.stat().st_mtime > newest:
-        print(f'== dsp-c64avc ({image}): {blob} is newer than its sources, not rebuilt', flush=True)
+    blob, bmap, stamp = (DSP_BUILD / d / f for f in ('blob.bin', 'blob.map', 'blob.sha256'))
+    inputs = blob_inputs(image)
+    state = lambda: f'inputs {inputs}\nblob.bin {sha256(blob)}\nblob.map {sha256(bmap)}\n'
+    if all(f.is_file() for f in (blob, bmap, stamp)) and stamp.read_text() == state():
+        print(f'== dsp-c64avc ({image}): unchanged (inputs {inputs[:12]}), not rebuilt', flush=True)
     else:
         print(f'== dsp-c64avc ({image}, scripts/dsp_build.sh)', flush=True)
+        stamp.unlink(missing_ok=True)      # a build that fails leaves no stamp
         env = dict(os.environ, BUILD=str(DSP_BUILD), IMAGE=image)
         r = subprocess.run(['bash', str(DSP / 'scripts/dsp_build.sh')], cwd=DSP, env=env)
         if r.returncode != 0:
             raise SystemExit('dsp-c64avc build failed (or use --no-blob for a stick without the H.264 blob)')
-    if not blob.exists() or not bmap.exists():
-        raise SystemExit(f'H.264 blob missing: {blob} / {bmap} (or use --no-blob)')
+        if not blob.exists() or not bmap.exists():
+            raise SystemExit(f'H.264 blob missing: {blob} / {bmap} (or use --no-blob)')
+        stamp.write_text(state())
     data = blob.read_bytes()
     w = lambda off: struct.unpack_from('<I', data, off)[0]
     if len(data) < 0x24 or len(data) % 4 or w(0) != BLOB_HDR_MAGIC:
@@ -172,8 +200,130 @@ def h264_blob(image='2356132'):
     for off in (0x0c, 0x10, 0x14, 0x18):          # table and originals pointers lie in the blob
         if not addr <= w(off) < addr + len(data):
             raise SystemExit(f'{blob}: header +0x{off:x} = 0x{w(off):08x} outside the blob')
+    if w(4) >= 2:                                 # v2: +0x24 / +0x28 the IPC hooks (0 = none), as dspload reads them
+        if len(data) < 0x2c:
+            raise SystemExit(f'{blob}: header v{w(4)} needs 0x2c bytes, the blob has {len(data)}')
+        for off in (0x24, 0x28):
+            h = w(off)
+            if h and (h % 4 or not addr <= h < addr + len(data)):
+                raise SystemExit(f'{blob}: IPC hook +0x{off:x} = 0x{h:08x} is not a 4-aligned address in the blob '
+                                 f'(0x{addr:08x}..0x{addr + len(data):08x})')
     info = f'0x{addr:08x}..0x{addr + len(data):08x}, {len(data)} bytes, header v{w(4)}, fnv 0x{fnv1a(data):08x}'
     return struct.pack('<5I', BLOB_FILE_MAGIC, BLOB_FILE_FORMAT, addr, len(data), fnv1a(data)) + data, info
+
+
+# dspload's table of the DSP images it patches (kImg in cpl/src/dsp/dspload/dspload.c): each blob on the stick is checked
+# against its row here as dspload checks it on the car, so a blob dspload would refuse never gets onto a stick.
+DSPLOAD_C = SRC / 'dsp/dspload/dspload.c'
+KIMG_NAME = {'2356132': '2356132-20100420'}   # DSP_IMAGES name -> kImg name, where they differ
+
+
+def dspload_kimg():
+    """kImg[] of dspload.c as {name: row}: row = dict(size, slot_lo, slot_hi, table [old words], hooks [(off, addr,
+    old_w)]). Parsed from the C initialiser's braces; anything not of that shape stops the build."""
+    src = re.sub(r'/\*.*?\*/|//[^\n]*', ' ', DSPLOAD_C.read_text(), flags=re.S)
+    m = re.search(r'\bkImg\[\]\s*=\s*\{', src)
+    if not m:
+        raise SystemExit(f'{DSPLOAD_C}: kImg[] not found')
+    toks = re.findall(r'"[^"]*"|[{},]|[0-9A-Fa-fxX]+[uUlL]*', src[m.end():])
+    pos = 0
+
+    def value(t):
+        return t[1:-1] if t.startswith('"') else int(t.rstrip('uUlL'), 0)
+
+    def group():                       # the tokens up to the matching '}' (the '{' already taken)
+        nonlocal pos
+        items = []
+        while pos < len(toks):
+            t = toks[pos]
+            pos += 1
+            if t == '{':
+                items.append(group())
+            elif t == '}':
+                return items
+            elif t != ',':
+                items.append(value(t))
+        raise SystemExit(f'{DSPLOAD_C}: kImg[] has no closing brace')
+
+    rows = {}
+    for e in group():
+        try:
+            name, size, _entry, _fnv, _patch, table, slot_lo, slot_hi, hooks = e[:9]
+            rows[name] = dict(size=size, slot_lo=slot_lo, slot_hi=slot_hi, table=[t[1] for t in table],
+                              hooks=[tuple(h) for h in hooks])
+            if any(len(h) != 3 for h in rows[name]['hooks']) or any(len(t) != 2 for t in table):
+                raise ValueError('table or hook entry of another shape')
+        except (ValueError, TypeError, IndexError) as err:
+            raise SystemExit(f'{DSPLOAD_C}: kImg row {e[:2]!r} not understood ({err}): update dspload_kimg()')
+    if not rows:
+        raise SystemExit(f'{DSPLOAD_C}: kImg[] is empty')
+    return rows
+
+
+def hook_word(site, old_w, target):
+    """dspload.c hook_word(): the B at site re-pointed to target, 0 if it is no unconditional B or out of reach."""
+    disp = (target - (site & ~0x1f)) // 4
+    if (old_w & 0xf000007c) != 0x10 or target % 4 or not -0x100000 <= disp < 0x100000:
+        return 0
+    return (old_w & ~0x0fffff80 & 0xffffffff) | ((disp & 0x1fffff) << 7)
+
+
+def check_blob_for_image(img, blob_file, rows):
+    """A stick blob (AAPB file bytes) against dspload's kImg row for its image: the free slot, the 16 original table
+    words the shim forwards to, and each v2 IPC hook's call site and B reach. Stops the build on any mismatch."""
+    name = KIMG_NAME.get(img, img)
+    row = rows.get(name)
+    if not row:
+        raise SystemExit(f'h264blob for image {img}: dspload.c kImg has no row {name!r}')
+    addr, length = struct.unpack_from('<2I', blob_file, 8)
+    data = blob_file[20:]
+    end = (length + 3) & ~3
+    if not (row['slot_lo'] <= addr and length <= row['slot_hi'] - row['slot_lo'] and addr <= row['slot_hi'] - end):
+        raise SystemExit(f'h264blob for {name}: 0x{addr:08x}..0x{addr + end:08x} outside dspload\'s slot '
+                         f'0x{row["slot_lo"]:08x}..0x{row["slot_hi"]:08x}')
+
+    def bw(a):
+        if a % 4 or not addr <= a <= addr + length - 4:
+            raise SystemExit(f'h264blob for {name}: header points to 0x{a:08x}, outside the blob')
+        return struct.unpack_from('<I', data, a - addr)[0]
+
+    fx, dm, oc, od, ver = bw(addr + 0x0c), bw(addr + 0x10), bw(addr + 0x14), bw(addr + 0x18), bw(addr + 4)
+    oc = bw(oc)
+    orig = [bw(oc + 4 + 4 * i) for i in range(12)]
+    words = [bw(fx + 4 + 4 * i) for i in range(12)]
+    if dm:
+        od = bw(od)
+        orig += [bw(od + 4 + 4 * i) for i in range(4)]
+        words += [bw(dm + 4 + 4 * i) for i in range(4)]
+    if len(orig) != len(row['table']):
+        raise SystemExit(f'h264blob for {name}: {len(orig)} table words, dspload\'s row has {len(row["table"])}')
+    for i, (o, want) in enumerate(zip(orig, row['table'])):
+        if o != want:
+            raise SystemExit(f'h264blob for {name}: original word {i} 0x{o:08x}, the image has 0x{want:08x} '
+                             '(built for another image)')
+    for i, wd in enumerate(words):
+        if wd % 4 or not addr <= wd < addr + length:
+            raise SystemExit(f'h264blob for {name}: table word {i} 0x{wd:08x} is not a blob address')
+    if ver >= 2:
+        for i, h in enumerate((bw(addr + 0x24), bw(addr + 0x28))):
+            if not h:
+                continue
+            if i >= len(row['hooks']) or not row['hooks'][i][0]:
+                raise SystemExit(f'h264blob for {name}: hook {i} 0x{h:08x}, but dspload\'s row has no call site')
+            _off, site, old_w = row['hooks'][i]
+            if not hook_word(site, old_w, h):
+                raise SystemExit(f'h264blob for {name}: hook {i} 0x{h:08x} out of B reach of 0x{site:08x}')
+
+
+def git_describe():
+    """The commit the stick is built from, '+dirty' with uncommitted changes; why not, when git cannot say."""
+    try:
+        sha = subprocess.run(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True)
+        st = subprocess.run(['git', '-C', str(REPO), 'status', '--porcelain'], capture_output=True, text=True,
+                            check=True)
+    except (OSError, subprocess.CalledProcessError) as err:
+        return f'unknown ({err})'
+    return sha.stdout.strip() + ('+dirty' if st.stdout.strip() else '')
 
 
 def check_no_host_paths(usb, out):
@@ -301,11 +451,13 @@ def build_libcicplay(t, b, mbedtls):
     common = ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-Wall',
               '-I' + rel(SRC / 'cic'), '-I' + rel(mbedtls / 'include'),
               '-DMBEDTLS_USER_CONFIG_FILE=<mbedtls_user_config.h>']
-    mbed_srcs = [f for f in sorted((mbedtls / 'library').glob('*.c'))
+    # mbed TLS with SH-4 assembly for the bignum core loops (mbedtls_bn_sh4.S), applied to a copy so aa/ stays untouched.
+    mbedtls_p = patched_tree(b, 'mbedtls', 'mbedtls-3.6.7-sh4.patch', src=mbedtls)
+    mbed_srcs = [f for f in sorted((mbedtls_p / 'library').glob('*.c'))
                  if f.name not in ('net_sockets.c', 'timing.c')]
     objs = compile_all(t, mbed_srcs, b / 'obj/mbedtls',
-                       ['-std=c99'] + common + ['-I' + rel(mbedtls / 'library')],
-                       deps=[SRC / 'cic/mbedtls_user_config.h'])
+                       ['-std=c99', '-DMBEDTLS_SH4_ASM'] + common + ['-I' + rel(mbedtls_p / 'library')],
+                       deps=[SRC / 'cic/mbedtls_user_config.h', SRC / 'cic/mbedtls_bn_sh4.h'])
     # The network is our own (QNX 6.3 for SH has no CDC NCM driver and no IPv6):
     # lwIP + src/net on the NCM pipes, under ap_net_lwip.c.
     lwip = ROOT / 'third_party/lwip'
@@ -376,8 +528,11 @@ def build_libcicplay(t, b, mbedtls):
     if r.returncode != 0:
         raise SystemExit(f'SH4 ChaCha/Poly verification failed:\n{r.stdout}{r.stderr}')
     objs += asm_objs
-    # AAC and the echo canceller: leaf functions, PIC, no relocations.
-    objs += compile_all(t, [SRC / 'cic' / f for f in ('aac_fb_sh4.S', 'aac_spectrum_sh4.S', 'aec_fast_sh4.S')],
+    # AAC, the echo canceller (its library replacements: aec_sse_<name>_sh4.S), and mbed TLS bignum core: leaf/local-call
+    # PIC, no relocations.
+    objs += compile_all(t, [SRC / 'cic' / f for f in ('aac_fb_sh4.S', 'aac_spectrum_sh4.S', 'aec_fast_sh4.S',
+                                                      'mbedtls_bn_sh4.S')]
+                        + sorted((SRC / 'cic').glob('aec_sse_*_sh4.S')),
                         b / 'obj/cicplay', ['-m4', '-ml', '-fPIC'])
     hmi_o = b / 'obj/cicplay/plugin_cpl_hmi.o'
     t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
@@ -457,7 +612,8 @@ def build_cicaalive(t, b):
 def build_dspload(t, b):
     o = b / 'dspload.o'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=c99', '-D_QNX_SOURCE', '-Os', '-Wall',
-                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'dspload/dspload.c'), '-o', o])
+                              '-I' + rel(DSP_SRC / 'include'), '-I' + rel(SRC / 'cic'),
+                              '-c', rel(DSP_SRC / 'dspload/dspload.c'), '-o', o])
     out = b / 'dspload'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, '-o', out])
     t.run('ntosh-strip', [out])
@@ -468,7 +624,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=str(ROOT / 'out'))
     ap.add_argument('--no-blob', action='store_true', help='stick without the H.264 DSP blobs (CPL/h264blob*.bin)')
+    ap.add_argument('--allow-extra-cflags', action='store_true',
+                    help='build the blobs with EXTRA_CFLAGS from the environment (measurement sticks, not a release)')
     args = ap.parse_args()
+    # EXTRA_CFLAGS goes into every blob (dsp_build.sh): one left in the shell must not end up in a release stick.
+    extra = os.environ.get('EXTRA_CFLAGS', '').strip()
+    if extra and not args.no_blob and not args.allow_extra_cflags:
+        raise SystemExit(f'EXTRA_CFLAGS={extra!r} is set: the blobs would be built with it. Unset it for a release '
+                         'stick, or pass --allow-extra-cflags for a measurement one.')
+    if extra and not args.no_blob:
+        print(f'== EXTRA_CFLAGS={extra!r} in the blobs (--allow-extra-cflags): not a release stick', flush=True)
     out = Path(args.out)
     b = out / 'build'
     b.mkdir(parents=True, exist_ok=True)
@@ -479,6 +644,11 @@ def main():
     t = Tool()
 
     blobs = {} if args.no_blob else {img: h264_blob(img) for img in DSP_IMAGES}
+    if blobs:
+        rows = dspload_kimg()
+        for img, (blob_bytes, _) in blobs.items():
+            check_blob_for_image(img, blob_bytes, rows)
+        print(f'== blobs checked against dspload.c kImg ({len(blobs)} images)', flush=True)
 
     print('== cpl', cp_ver, flush=True)
     files = {
@@ -566,10 +736,11 @@ def main():
         z.write(REALTEK_FW / 'LICENCE.rtlwifi-firmware.txt', 'LICENCE.rtlwifi-firmware.txt')
 
     print(f'== stick: {usb}')
+    print(f'  source: {git_describe()}, EXTRA_CFLAGS={os.environ.get("EXTRA_CFLAGS", "")!r}')
     if blobs:
         for img in DSP_IMAGES:
-            label = 'H.264 blob' if img == '2356132' else f'H.264 blob, image {img}'
-            print(f'  {label}: {blobs[img][1]}')
+            fname = 'h264blob.bin' if img == '2356132' else f'h264blob_{img}.bin'
+            print(f'  {fname}: fnv 0x{struct.unpack_from("<I", blobs[img][0], 16)[0]:08x} ({blobs[img][1]})')
     else:
         print('  H.264 blob: none (--no-blob)')
     for f in sorted(usb.rglob('*')):

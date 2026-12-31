@@ -54,10 +54,3 @@ int aec_ref_get(uint64_t slot, int16_t *out, int n)
     pthread_mutex_unlock(&R.lock);
     return got;
 }
-
-void aec_ref_reset(void)
-{
-    pthread_mutex_lock(&R.lock);
-    memset(R.tag, 0, sizeof(R.tag));
-    pthread_mutex_unlock(&R.lock);
-}

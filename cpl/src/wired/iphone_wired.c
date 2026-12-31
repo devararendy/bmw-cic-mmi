@@ -175,7 +175,7 @@ static int open_lockdown(struct wired *w, const struct iphone_wired_config *cfg,
 static int pair(struct wired *w, const struct iphone_wired_config *cfg, struct pair_record *pr,
                 const char *path, int64_t deadline)
 {
-    int told_unlock = 0, told_trust = 0;
+    int told_unlock = 0, told_trust = 0, last_state = -1;
     for (;;) {
         const char *err = lockdown_pair(w->ld, pr);
         if (!err) {
@@ -185,12 +185,22 @@ static int pair(struct wired *w, const struct iphone_wired_config *cfg, struct p
         if (strcmp(err, "PairingDialogResponsePending") == 0) {
             if (!told_trust++)
                 LOGI(TAG, "tap \"Trust\" on the iPhone to pair with this accessory");
+            if (last_state != IPHONE_WIRED_TRUST) {
+                last_state = IPHONE_WIRED_TRUST;
+                if (cfg->on_state)
+                    cfg->on_state(IPHONE_WIRED_TRUST, cfg->user);
+            }
         } else if (strcmp(err, "PasswordProtected") == 0) {
             if (!told_unlock++)
                 LOGI(TAG, "unlock the iPhone to pair with this accessory");
+            if (last_state != IPHONE_WIRED_UNLOCK) {
+                last_state = IPHONE_WIRED_UNLOCK;
+                if (cfg->on_state)
+                    cfg->on_state(IPHONE_WIRED_UNLOCK, cfg->user);
+            }
         } else if (strcmp(err, "UserDeniedPairing") == 0) {
             LOGE(TAG, "the iPhone's user declined to trust this accessory");
-            return -1;
+            return IPHONE_WIRED_ERR_DENIED;
         } else {
             LOGE(TAG, "pairing failed: %s", err);
             return -1;
@@ -229,6 +239,7 @@ int iphone_wired_open(struct cp_usb *usb, const struct iphone_wired_config *cfg,
     char dir[512], path[640], buid[37];
     struct pair_record pr = {NULL};
     struct wired *w = calloc(1, sizeof(*w));
+    int rc = -1;
     memset(out, 0, sizeof(*out));
     if (!w)
         return -1;
@@ -241,12 +252,19 @@ int iphone_wired_open(struct cp_usb *usb, const struct iphone_wired_config *cfg,
         goto fail;
     copy_value(w->ld, "DeviceName", out->name, sizeof(out->name));
     copy_value(w->ld, "ProductVersion", out->ios, sizeof(out->ios));
+    /* The UDID names the pair record's file: hex digits and '-' only, never a path. */
+    if (out->udid[strspn(out->udid, "0123456789ABCDEFabcdef-")]) {
+        LOGE(TAG, "the phone's UniqueDeviceID has unexpected characters");
+        goto fail;
+    }
     LOGI(TAG, "iPhone with iOS %s", out->ios);
     snprintf(path, sizeof(path), "%s/%s.plist", dir, out->udid);
 
     int repaired = 0;
     for (;;) {
         if (pair_record_load(&pr, path) != 0) {
+            if (cfg->on_state)
+                cfg->on_state(IPHONE_WIRED_PAIRING, cfg->user);
             struct pl *key = lockdown_get_value(w->ld, NULL, "DevicePublicKey");
             int ok = key && key->type == PL_DATA &&
                      pair_record_generate(&pr, key->data, key->len, buid) == 0;
@@ -255,8 +273,11 @@ int iphone_wired_open(struct cp_usb *usb, const struct iphone_wired_config *cfg,
                 LOGE(TAG, "could not make a pair record for the phone");
                 goto fail;
             }
-            if (pair(w, cfg, &pr, path, deadline) != 0)
+            int prc = pair(w, cfg, &pr, path, deadline);
+            if (prc != 0) {
+                rc = prc;
                 goto fail;
+            }
         }
         const char *err = lockdown_start_session(w->ld, &pr);
         if (!err)
@@ -305,7 +326,7 @@ int iphone_wired_open(struct cp_usb *usb, const struct iphone_wired_config *cfg,
 fail:
     pair_record_free(&pr);
     free_wired(w);
-    return -1;
+    return rc;
 }
 
 void iphone_wired_close(struct iphone_wired *wd)

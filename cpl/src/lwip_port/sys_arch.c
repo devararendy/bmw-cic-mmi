@@ -4,10 +4,11 @@
  * variables; SYS_ARCH_PROTECT is one recursive lock made by hand (no
  * PTHREAD_MUTEX_RECURSIVE needed); time is CLOCK_MONOTONIC.
  *
- * A condition variable is signalled only when a thread waits on it (the waiters are counted under the same
- * mutex). On QNX 6.3 pthread_cond_signal is a kernel call every time (SyncCondvarSignal, even with no waiter),
- * and AirPlay never waits on a socket's mailbox (ap_net_lwip.c polls, then reads with MSG_DONTWAIT), so skipping
- * unwaited signals avoids a kernel call on every frame handed to or read from a socket.
+ * A condition variable is signalled only when a thread waits on it and has not
+ * already been woken by an earlier item (waiters counted under the same mutex).
+ * On QNX 6.3 pthread_cond_signal is a kernel call every time (SyncCondvarSignal),
+ * so skipping unwaited and burst-redundant signals avoids kernel calls on every
+ * frame posted to or fetched from a socket mailbox.
  *
  * Written for this project (not the contrib unix port).
  */
@@ -205,7 +206,7 @@ void sys_sem_signal(sys_sem_t *sem)
     struct sys_sem *s = *sem;
     pthread_mutex_lock(&s->lock);
     s->count++;
-    signal_if(&s->cond, s->waiters);
+    signal_if(&s->cond, s->waiters > 0 && s->count <= (unsigned)s->waiters);
     pthread_mutex_unlock(&s->lock);
 }
 
@@ -213,27 +214,34 @@ void sys_sem_signal(sys_sem_t *sem)
 u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
 {
     struct sys_sem *s = *sem;
-    uint64_t start = mono_ms();
-    struct timespec until;
-    if (timeout)
-        deadline_in(&until, timeout);
     pthread_mutex_lock(&s->lock);
-    while (s->count == 0) {
-        int rc = 0;
-        s->waiters++;
-        if (!timeout)
-            pthread_cond_wait(&s->cond, &s->lock);
-        else
-            rc = pthread_cond_timedwait(&s->cond, &s->lock, &until);
-        s->waiters--;
-        if (rc == ETIMEDOUT && s->count == 0) {
-            pthread_mutex_unlock(&s->lock);
-            return SYS_ARCH_TIMEOUT;
-        }
+    if (s->count > 0) {
+        s->count--;
+        pthread_mutex_unlock(&s->lock);
+        return 0;
     }
-    s->count--;
-    pthread_mutex_unlock(&s->lock);
-    return (u32_t)(mono_ms() - start);
+    {
+        uint64_t start = mono_ms();
+        struct timespec until;
+        if (timeout)
+            deadline_in(&until, timeout);
+        while (s->count == 0) {
+            int rc = 0;
+            s->waiters++;
+            if (!timeout)
+                pthread_cond_wait(&s->cond, &s->lock);
+            else
+                rc = pthread_cond_timedwait(&s->cond, &s->lock, &until);
+            s->waiters--;
+            if (rc == ETIMEDOUT && s->count == 0) {
+                pthread_mutex_unlock(&s->lock);
+                return SYS_ARCH_TIMEOUT;
+            }
+        }
+        s->count--;
+        pthread_mutex_unlock(&s->lock);
+        return (u32_t)(mono_ms() - start);
+    }
 }
 
 void sys_sem_free(sys_sem_t *sem)
@@ -287,7 +295,70 @@ struct sys_mbox {
     void **slot;
     int size, head, count;
     int getters, putters;   /* threads waiting for a message / for room (lock held to read or change) */
+    int coalesce;           /* >0: defer not_empty signal while count < coalesce on non-PSH bulk segments */
+    int deferred;           /* 1: at least one post deferred waking not_empty */
 };
+
+#define COALESCE_MAX 4
+static pthread_mutex_t coalesce_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct sys_mbox *coalesce_list[COALESCE_MAX];
+/* Set under LOCK_TCPIP_CORE() by cp_net_ack_hook() for full-size non-PSH bulk segments,
+ * consumed by the next put() and cleared right after netif.input() returns. */
+static int defer_next_wake;
+
+void cp_lwip_mbox_defer_next(int defer)
+{
+    defer_next_wake = defer;
+}
+
+void cp_lwip_mbox_set_coalesce(sys_mbox_t *mbox, int thresh)
+{
+    struct sys_mbox *b;
+    int i, free_slot = -1;
+    if (!mbox || !*mbox)
+        return;
+    b = *mbox;
+    pthread_mutex_lock(&coalesce_lock);
+    pthread_mutex_lock(&b->lock);
+    b->coalesce = thresh > 0 ? thresh : 0;
+    b->deferred = 0;
+    pthread_mutex_unlock(&b->lock);
+    if (thresh > 0) {
+        for (i = 0; i < COALESCE_MAX; i++) {
+            if (coalesce_list[i] == b) {
+                free_slot = -1;
+                break;
+            }
+            if (!coalesce_list[i] && free_slot < 0)
+                free_slot = i;
+        }
+        if (free_slot >= 0)
+            coalesce_list[free_slot] = b;
+    } else {
+        for (i = 0; i < COALESCE_MAX; i++)
+            if (coalesce_list[i] == b)
+                coalesce_list[i] = NULL;
+    }
+    pthread_mutex_unlock(&coalesce_lock);
+}
+
+void cp_lwip_mbox_flush_deferred(void)
+{
+    int i;
+    pthread_mutex_lock(&coalesce_lock);
+    for (i = 0; i < COALESCE_MAX; i++) {
+        struct sys_mbox *b = coalesce_list[i];
+        if (!b)
+            continue;
+        pthread_mutex_lock(&b->lock);
+        if (b->deferred) {
+            b->deferred = 0;
+            signal_if(&b->not_empty, b->getters > 0 && b->count > 0);
+        }
+        pthread_mutex_unlock(&b->lock);
+    }
+    pthread_mutex_unlock(&coalesce_lock);
+}
 
 err_t sys_mbox_new(sys_mbox_t *mbox, int size)
 {
@@ -308,9 +379,21 @@ err_t sys_mbox_new(sys_mbox_t *mbox, int size)
 
 static void put(struct sys_mbox *b, void *msg)
 {
+    int defer = defer_next_wake;
+    defer_next_wake = 0;
     b->slot[(b->head + b->count) % b->size] = msg;
     b->count++;
-    signal_if(&b->not_empty, b->getters);
+    if (defer && b->coalesce > 0 && b->count < b->coalesce) {
+        b->deferred = 1;
+        cp_lwip_signals_skipped++;
+        return;
+    }
+    if (b->deferred) {
+        b->deferred = 0;
+        signal_if(&b->not_empty, b->getters > 0);
+    } else {
+        signal_if(&b->not_empty, b->getters > 0 && b->count <= b->getters);
+    }
 }
 
 void sys_mbox_post(sys_mbox_t *mbox, void *msg)
@@ -349,39 +432,50 @@ static void *take(struct sys_mbox *b)
     void *msg = b->slot[b->head];
     b->head = (b->head + 1) % b->size;
     b->count--;
-    signal_if(&b->not_full, b->putters);
+    if (b->count == 0)
+        b->deferred = 0;
+    signal_if(&b->not_full, b->putters > 0 && (b->size - b->count) <= b->putters);
     return msg;
 }
 
 u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
 {
     struct sys_mbox *b = *mbox;
-    uint64_t start = mono_ms();
-    struct timespec until;
     void *m;
-    if (timeout)
-        deadline_in(&until, timeout);
     pthread_mutex_lock(&b->lock);
-    while (b->count == 0) {
-        int rc = 0;
-        b->getters++;
-        if (!timeout)
-            pthread_cond_wait(&b->not_empty, &b->lock);
-        else
-            rc = pthread_cond_timedwait(&b->not_empty, &b->lock, &until);
-        b->getters--;
-        if (rc == ETIMEDOUT && b->count == 0) {
-            pthread_mutex_unlock(&b->lock);
-            if (msg)
-                *msg = NULL;
-            return SYS_ARCH_TIMEOUT;
-        }
+    if (b->count > 0) {
+        m = take(b);
+        pthread_mutex_unlock(&b->lock);
+        if (msg)
+            *msg = m;
+        return 0;
     }
-    m = take(b);
-    pthread_mutex_unlock(&b->lock);
-    if (msg)
-        *msg = m;
-    return (u32_t)(mono_ms() - start);
+    {
+        uint64_t start = mono_ms();
+        struct timespec until;
+        if (timeout)
+            deadline_in(&until, timeout);
+        while (b->count == 0) {
+            int rc = 0;
+            b->getters++;
+            if (!timeout)
+                pthread_cond_wait(&b->not_empty, &b->lock);
+            else
+                rc = pthread_cond_timedwait(&b->not_empty, &b->lock, &until);
+            b->getters--;
+            if (rc == ETIMEDOUT && b->count == 0) {
+                pthread_mutex_unlock(&b->lock);
+                if (msg)
+                    *msg = NULL;
+                return SYS_ARCH_TIMEOUT;
+            }
+        }
+        m = take(b);
+        pthread_mutex_unlock(&b->lock);
+        if (msg)
+            *msg = m;
+        return (u32_t)(mono_ms() - start);
+    }
 }
 
 u32_t sys_arch_mbox_tryfetch(sys_mbox_t *mbox, void **msg)
@@ -403,9 +497,15 @@ u32_t sys_arch_mbox_tryfetch(sys_mbox_t *mbox, void **msg)
 void sys_mbox_free(sys_mbox_t *mbox)
 {
     struct sys_mbox *b;
+    int i;
     if (!mbox || !*mbox)
         return;
     b = *mbox;
+    pthread_mutex_lock(&coalesce_lock);
+    for (i = 0; i < COALESCE_MAX; i++)
+        if (coalesce_list[i] == b)
+            coalesce_list[i] = NULL;
+    pthread_mutex_unlock(&coalesce_lock);
     if (b->count)
         cp_log(CP_LOG_WARN, TAG, "mailbox freed with %d messages in it", b->count);
     pthread_cond_destroy(&b->not_empty);
